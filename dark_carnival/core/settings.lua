@@ -40,7 +40,7 @@ end
 
 local settings = Menu.Create("Miscellaneous", "Other", "Dark Carnival", "Dark Carnival", "Version")
 local preset_switch = settings:Find("Apply Umbrella preset") or settings:Switch("Apply Umbrella preset", false)
-local DC_VERSION = "4.1.9"
+local DC_VERSION = "4.1.10"
 local UPDATE_REPO = "int3re/dark-carnival-update"
 local UPDATE_CONFIG = "dc_int3re"
 local releases = settings:Find("Use int3re releases") or settings:Switch("Use int3re releases", true)

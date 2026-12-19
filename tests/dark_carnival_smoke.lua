@@ -7311,6 +7311,79 @@ local function hero_regressions3895()
         D.lethal_impact=predict
     end
     do
+        local shard=ability("item_aghanims_shard",{mana_cost=0,cast_point=0})
+        local drop=ability("item_aghanims_shard_roshan",{behavior=B_UNIT,mana_cost=0,cast_point=0})
+        local run,sh=api.match,play.shared
+        local old_items,old_fight=play.ui.items:Get(),play.ui.fight:Get()
+        local old_field,old_shard,old_send=hero.fields,NPC.HasShard,NetChannel.SendNetMessage
+        local old_cast,old_target=Ability.CastNoTarget,Ability.CastTarget
+        local calls,picks,accept=0,0,false
+        local function step(dt)
+            world.t=world.t+dt
+            return play.ext.invoker_upgrade(hero,world.t)
+        end
+        equip("invoker_dc")
+        play.ui.fight:Set(true)
+        NPC.HasShard=nil
+        hero.fields,hero.mana={m_nShardUpgradeID=0},100
+        hero.items[2],hero.items[shard.name]=shard,shard
+        assert(api.storefront.shard_worth()==0 and not f.item_spec(shard),"held shard re-bought or inferred as combat item")
+        NetChannel.SendNetMessage=function(name,payload)
+            assert(name=="CDOTAClientMsg_ChooseAghanimUpgrade" and payload:find('"scepter":false',1,true)
+                and payload:find('"aghanim_id":2',1,true),"wrong Invoker upgrade")
+            picks=picks+1
+            return true
+        end
+        Ability.CastNoTarget=function(a,queue,push,fast,tag)
+            assert(a==shard and not queue and tag==play.TAG)
+            calls=calls+1
+            return accept
+        end
+        play.ui.items:Set(false)
+        assert(not step(1))
+        play.ui.items:Set(true)
+        sh.dc_dodger_pending=true
+        assert(not step(1))
+        sh.dc_dodger_pending=nil
+        run.swing={release=world.t+1}
+        assert(not step(0.1))
+        run.swing=nil
+        hero.states[Enum.ModifierState.MODIFIER_STATE_MUTED]=true
+        assert(not step(1))
+        hero.states[Enum.ModifierState.MODIFIER_STATE_MUTED]=nil
+        shard.cd=world.t+1
+        assert(not step(0.5) and calls==0 and picks==0,"shard interrupted dodge, swing or cooldown")
+        assert(not step(1) and calls==1 and not step(0.7) and picks==0,"rejected shard blocked combat")
+        accept=true
+        assert(step(2) and run.next_order>world.t and calls==2,"Invoker did not use slot C")
+        assert(not step(0.1) and calls==2 and picks==0,"duplicate use before receipt")
+        hero.items={}
+        hero.mods.modifier_item_aghanims_shard_consumed=true
+        assert(not step(0.7) and picks==1,"consumed shard did not enter picker")
+        hero.fields.m_nShardUpgradeID=2
+        assert(not step(2) and not step(12) and picks==1,"confirmed shard retried")
+        f.brain_resets[1]()
+        hero.mods,hero.items,hero.fields={},{[6]=drop,[0]=ability("item_moon_shard")},{m_nShardUpgradeID=0}
+        Ability.CastTarget=function(a,target)
+            assert(a==drop and target==hero)
+            calls=calls+1
+        end
+        assert(not step(1) and calls==2 and picks==1,"used backpack or Moon Shard")
+        hero.items[5],hero.items[6]=drop,nil
+        assert(step(1) and calls==3,"consumable not targeted at Invoker")
+        hero.fields.m_nShardUpgradeID=1
+        assert(not step(1) and calls==3 and picks==1,"overwrote manual upgrade")
+        f.brain_resets[1]()
+        hero.items[5],hero.fields.m_nShardUpgradeID,shard.behavior=shard,0,B_PASSIVE
+        assert(not step(1) and picks==2 and calls==3,"passive shard needed the picker")
+        f.brain_resets[1]()
+        play.ui.items:Set(old_items)
+        play.ui.fight:Set(old_fight)
+        hero.fields,NPC.HasShard,NetChannel.SendNetMessage=old_field,old_shard,old_send
+        Ability.CastNoTarget,Ability.CastTarget=old_cast,old_target
+        run.next_order=0
+    end
+    do
         local q=ability("invoker_quas")
         local w=ability("invoker_wex")
         local e=ability("invoker_exort")

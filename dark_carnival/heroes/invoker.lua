@@ -98,6 +98,7 @@ local function inv_reset_mem(hidx)
 	invoker_mem.dumped = false
 	invoker_mem.scepter_next_t, invoker_mem.scepter_tries, invoker_mem.scepter_done = 0, 0, false
 	invoker_mem.shard_next_t, invoker_mem.shard_tries, invoker_mem.shard_done = 0, 0, false
+	invoker_mem.shard_item, invoker_mem.shard_casts, invoker_mem.shard_retry = nil, 0, 0
 	invoker_mem.ab_cache, invoker_mem.ab_cache_t, invoker_mem.ab_cache_h = nil, 0, 0
 end
 
@@ -1135,12 +1136,74 @@ function fight.invoker_step(hero, ctx, allow_fn)
 	return "invoke", 0.03
 end
 
+-- A held shard can precede HasShard. Only active slots can issue a use order.
+-- A passive shard can open the upgrade picker without a separate item cast.
+local function inv_shard(hero, t, tag, send_choice)
+	local m = invoker_mem
+	if m.shard_done or t < m.shard_next_t then return false end
+	m.shard_next_t = t + 0.35
+	local shard, slot
+	for i = 0, 5 do
+		local item = NPC.GetItemByIndex(hero, i)
+		local name = item and Ability.GetName(item)
+		if name == "item_aghanims_shard" or name == "item_aghanims_shard_roshan" then
+			shard, slot = item, i
+			break
+		end
+	end
+	local consumed = NPC.HasModifier(hero, "modifier_item_aghanims_shard_consumed")
+	if not shard and not consumed and not (NPC.HasShard and NPC.HasShard(hero))
+		and not NPC.HasModifier(hero, "modifier_item_aghanims_shard") then return false end
+
+	local ok, uid = pcall(Entity.GetField, hero, "m_nShardUpgradeID")
+	local known = ok and type(uid) == "number"
+	if known and uid > 0 then
+		m.shard_done = true
+		if m.shard_tries > 0 or m.shard_casts > 0 then log("invoker: shard confirmed", uid) end
+		return false
+	end
+	if shard and not consumed then
+		local idx = Entity.GetIndex(shard)
+		if m.shard_item ~= idx then
+			m.shard_item, m.shard_casts, m.shard_retry, m.shard_tries = idx, 0, 0, 0
+		end
+		local kind = fight.self_cast_kind(shard)
+		if kind and not Ability.IsPassive(shard) and t >= m.shard_retry then
+			if Ability.IsHidden(shard) or not Ability.IsActivated(shard) or Ability.IsInAbilityPhase(shard)
+				or not Ability.IsCastable(shard, NPC.GetMana(hero)) then return false end
+			local delay = math.max(0.12, (Ability.GetCastPoint(shard) or 0) + 0.08)
+			local sent, result
+			if kind == "unit" then
+				sent, result = pcall(Ability.CastTarget, shard, hero, false, false, true, tag)
+			else
+				sent, result = pcall(Ability.CastNoTarget, shard, false, false, true, tag)
+			end
+			m.shard_casts = m.shard_casts + 1
+			m.shard_retry = t + (m.shard_casts < 3 and 2.5 or 12)
+			local accepted = sent and result ~= false
+			log("invoker: shard", "slot=" .. slot, kind, accepted and "requested" or "rejected")
+			if accepted then
+				m.shard_next_t = t + math.max(0.6, delay)
+				return true, delay
+			end
+			m.shard_next_t = m.shard_retry
+			return false
+		end
+	end
+	-- An item click may only open the picker. Confirm through the upgrade ID,
+	-- never by treating an accepted order as a successful upgrade.
+	if not known and m.shard_tries >= 6 then return false end
+	m.shard_tries = m.shard_tries + 1
+	m.shard_next_t = t + (m.shard_tries <= 6 and 1.1 or 8)
+	return send_choice(false, 2, m.shard_tries) -- EMP Pull
+end
+
 -- Auto-select Invoker's Aghanim's Scepter (and Shard) upgrade ability once purchased (Dota 7.40+/7.41+):
 -- reads C_DOTA_BaseNPC::m_nScepterUpgradeID / m_nShardUpgradeID and sends CDOTAClientMsg_ChooseAghanimUpgrade
 -- with async Panorama DOTAAghanimUpgradePicker fallback ($.Schedule open -> select option -> ConfirmButton).
 -- IMPORTANT: NEVER check static Ability.GetLevelSpecialValueFor("cataclysm_count"/"twister_distance_interval") as
 -- "already picked" — KV special values are ALWAYS > 0 even when m_nScepterUpgradeID == 0 (unpicked)!
-function fight.invoker_pick_aghanim(hero)
+function fight.invoker_pick_aghanim(hero, tag)
 	if not hero or not Entity.IsAlive(hero) then return false end
 	local hname = (NPC.GetUnitName(hero) or ""):lower()
 	if not hname:find("invoker", 1, true) then return false end
@@ -1156,15 +1219,15 @@ function fight.invoker_pick_aghanim(hero)
 		local slot_mode = attempt % 3
 		if slot_mode == 1 and NetChannel and NetChannel.SendNetMessage then
 			local payload = string.format('{"aghanim_id":%d,"scepter":%s,"target_entindex":%d}', want_id, s_bool, hidx)
-			local ok = pcall(NetChannel.SendNetMessage, "CDOTAClientMsg_ChooseAghanimUpgrade", payload)
-			if ok then
+			local ok, sent = pcall(NetChannel.SendNetMessage, "CDOTAClientMsg_ChooseAghanimUpgrade", payload)
+			if ok and sent ~= false then
 				log("invoker: sent ChooseAghanimUpgrade", is_scepter and "scepter" or "shard", "id=" .. tostring(want_id), "ent=" .. tostring(hidx))
 				return true
 			end
 		elseif slot_mode == 0 and NetChannel and NetChannel.SendNetMessage then
 			local payload = string.format('{"aghanim_id":%d,"scepter":%s}', want_id, s_bool)
-			local ok = pcall(NetChannel.SendNetMessage, "CDOTAClientMsg_ChooseAghanimUpgrade", payload)
-			if ok then
+			local ok, sent = pcall(NetChannel.SendNetMessage, "CDOTAClientMsg_ChooseAghanimUpgrade", payload)
+			if ok and sent ~= false then
 				log("invoker: sent ChooseAghanimUpgrade (default ent)", is_scepter and "scepter" or "shard", "id=" .. tostring(want_id))
 				return true
 			end
@@ -1246,14 +1309,16 @@ function fight.invoker_pick_aghanim(hero)
 		return false
 	end
 
-	-- 1) Aghanim's Scepter (ID 2 = Tornado Twisters: highest AoE DPS in Dark Carnival PvE;
+	if invoker_mem.want or NPC.HasState(hero, HEXED) or NPC.HasState(hero, scope.MUTED) then return false end
+	local requested, delay = inv_shard(hero, t, tag, send_choice)
+	if requested then return true, delay end
+
+	-- Aghanim's Scepter (ID 2 = Tornado Twisters: highest AoE DPS in Dark Carnival PvE;
 	--    if Solar Mirror relic is owned, ID 3 = Cataclysm synergizes directly with Sun Strike!)
 	if not invoker_mem.scepter_done then
-		local has_scepter = NPC.HasScepter(hero)
+		local has_scepter = fight.has_scepter(hero)
 			or NPC.GetItem(hero, "item_ultimate_scepter", true) ~= nil
 			or NPC.GetItem(hero, "item_ultimate_scepter_2", true) ~= nil
-			or NPC.HasModifier(hero, "modifier_item_ultimate_scepter")
-			or NPC.HasModifier(hero, "modifier_item_ultimate_scepter_consumed")
 			or NPC.HasModifier(hero, "modifier_item_ultimate_scepter_roshan")
 		if has_scepter then
 			local ok_f, uid = pcall(Entity.GetField, hero, "m_nScepterUpgradeID")
@@ -1276,28 +1341,6 @@ function fight.invoker_pick_aghanim(hero)
 		end
 	end
 
-	-- 2) Aghanim's Shard (ID 2 = EMP Pull: groups creeps into EMP/Meteor)
-	if not invoker_mem.shard_done then
-		local has_shard = NPC.HasShard(hero) or NPC.HasModifier(hero, "modifier_item_aghanims_shard")
-		if has_shard then
-			local ok_f, uid = pcall(Entity.GetField, hero, "m_nShardUpgradeID")
-			local has_field = ok_f and type(uid) == "number"
-			local already = has_field and uid > 0
-			if already then
-				invoker_mem.shard_done = true
-				if (invoker_mem.shard_tries or 0) > 0 then
-					log("invoker: shard upgrade confirmed (id=" .. tostring(uid) .. ")")
-				end
-			elseif (not has_field) and (invoker_mem.shard_tries or 0) >= 6 then
-				invoker_mem.shard_done = true
-			elseif t >= (invoker_mem.shard_next_t or 0) then
-				invoker_mem.shard_tries = (invoker_mem.shard_tries or 0) + 1
-				invoker_mem.shard_next_t = t + (invoker_mem.shard_tries <= 6 and 1.1 or 8.0)
-				send_choice(false, 2, invoker_mem.shard_tries)
-				return true
-			end
-		end
-	end
 	return false
 end
 

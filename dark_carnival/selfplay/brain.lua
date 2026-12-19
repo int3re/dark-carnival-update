@@ -2196,6 +2196,18 @@ function spot.final_quiet(hero,t)
 	return true
 end
 
+-- Checked after manual input, dodge and the casting guard. Only an actual
+-- item use needs the order window. A picker request leaves combat running.
+function ext.invoker_upgrade(hero, t)
+	if not ui.fight:Get() or not ui.items:Get() or run.dialog or run.interaction or run.minigame
+		or spot.active or shared.dc_spotlight_active or shared.dc_dodger_pending
+		or (run.swing and t < (run.swing.release or 0)) or ext.control_locked(hero) then return false end
+	local _, delay = fight.invoker_pick_aghanim(hero, TAG)
+	if not delay then return false end
+	run.next_order, run.last_move = t + delay, nil
+	return true
+end
+
 local function think(hero)
 	if not Entity.IsAlive(hero) then
 		set_task("dead")
@@ -2208,8 +2220,8 @@ local function think(hero)
 	end
 	if fight.ship_pending(hero,TAG) and (fight.busy(hero) or ext.ship_followup(hero)) then return end
 	if ui.level:Get() and level_up(hero) then return end
-	if fight.invoker_pick_aghanim then fight.invoker_pick_aghanim(hero) end
 	if fight.busy(hero) then return end
+	if run._is_invoker and ext.invoker_upgrade(hero, now()) then return end
 	if run._is_sb and run.sb_exit_cast and now()<run.sb_exit_cast and now()>=run.sb_exit_cast-0.5 then return end
 	if ui.fight:Get() then
 		local recalled, name, reason = fight.recall_chakram(hero, TAG, false)
