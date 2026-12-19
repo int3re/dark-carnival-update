@@ -3127,6 +3127,12 @@ function selfplay.OnPrepareUnitOrders(data)
 		and not Input.IsKeyDown(Enum.ButtonCode.KEY_MOUSE2) then return false end
 	if not data or not run.on or not in_mode() then return true end
 	local id = data.identifier or ""
+	if data.order==ORDER.DOTA_UNIT_ORDER_CAST_POSITION and data.ability and data.position
+		and data.npc and data.npc==Heroes.GetLocal() and not data.queue then
+		local ok,name=pcall(Ability.GetName,data.ability)
+		local spec=ok and fight.ITEMS[name]
+		if spec and spec.role=="blink" then shared.note_blink(data.npc,data.position) end
+	end
 	if id == TAG then return true end
 	if data.npc and data.npc ~= Heroes.GetLocal() then return true end
 	if data.player and data.player ~= Players.GetLocal() then return true end
@@ -3252,6 +3258,7 @@ function selfplay.OnDraw()
 end
 
 function selfplay.OnGameEnd()
+	run.blink,run.last_hero_pos=nil,nil
 	use("assets.dc_grapple").cancel()
 	run.grapple_next,run.pause_pressed,run.pause_at=nil,nil,nil
 	run.hand,run.control_trace,run.manual_until=nil,nil,nil

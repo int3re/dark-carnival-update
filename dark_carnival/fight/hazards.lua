@@ -5370,8 +5370,19 @@ end
 
 -- Clip the walk at the estimated launch. A waiting wheel cannot hit on
 -- the extrapolated part of its lane behind the spawn point.
-function H.forecast_crossing(h,x,y,dx,dy,t,turn,walk,hull,lag)
+function H.forecast_crossing(h,x,y,dx,dy,t,turn,walk,hull,lag,hold)
 	local wait = h.t0-t
+	-- A fresh move can end before a predicted saw launches. Bound the
+	-- endpoint check to the time we could actually stand there.
+	if hold and hold>0 then
+		local start=math.max(turn+walk,wait)
+		local finish=math.min(turn+walk+lag+hold,wait+h.dist/h.spd)
+		if finish>=start then
+			local _,hit=wheel_phase(x+dx-h.x-h.vx*(start-wait),y+dy-h.y-h.vy*(start-wait),
+				-h.vx,-h.vy,h.w+hull+H.WHEEL_PAD,finish-start)
+			if hit then return true end
+		end
+	end
 	if walk <= 0 or wait >= turn+walk+lag then return false end
 	if wait<=turn then
 		return wheel_contact(h,x,y,dx,dy,math.max(t,h.t0),turn-math.max(0,wait),walk,hull,lag,0)~=nil
@@ -5506,6 +5517,17 @@ function H.eval_segment(x0, y0, x1, y1, t0, ms, filter_fn, turn, wheels)
 		local h = active_list[i]
 		if h.x and h.y and h.sh ~= "tracking" then
 			local impact, at_end, exposure, gap, clearance
+			-- Forecasts may veto an unsafe order but never become live hits
+			-- for cyclone timing or damage accounting.
+			if h.sh=="wheel_proj" and wheels and wheels.forecast_hold and not seg.wheel_hits
+				and (not h.t_exp or h.t_exp>t0) then
+				local lane=H.wheel_forecast(h,t0)
+				if lane and (not filter_fn or filter_fn(lane,lane.t0-t0))
+					and H.forecast_crossing(lane,x0,y0,dx,dy,t0,turn,walk,hull,lag,wheels.forecast_hold) then
+					seg.wheel_hits=1
+					seg.forecast_hit=true
+				end
+			end
 			if h.swipe_reach or h.trample or ((h.spire or h.frost_aura) and h.vx and h.vy) then
 				impact,at_end,exposure,clearance=H.escape.sweep(h,x0,y0,dx,dy,t0,turn,walk,hull,lag)
 			elseif h.time_field then

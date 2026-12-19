@@ -52,7 +52,7 @@ function hb.dazzle(hero,ctx,allow_fn)
 	local orchid=fight.has_relic(hero,"hexbloom_orchid")
 	local pt=hb.find_ab(hero,{"dazzle_poison_touch","dazzle_poison_touch_dc"},allow_fn)
 	if pt and hb.ready_ok(hero,pt,ctx) and not (target and target.hp<0.65) then
-		local u=fight.best_unit(hx,hy,units,hb.ab_range(hero,pt,700),orchid and 400 or 280,ctx.focus,true)
+		local u=fight.kite_unit(ctx,pt,hx,hy,units,hb.ab_range(hero,pt,700),orchid and 400 or 280,ctx.focus,true)
 		if fight.volley_target(u) then return hb.cast_tgt(pt,u.npc,ctx) end
 	end
 

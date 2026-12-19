@@ -1431,11 +1431,11 @@ function hb.arc_warden(hero, ctx, allow_fn)
 		local u = nil
 		if tight_kite and near and near.npc and not near.immune and near_d <= rng then
 			u = near
-		elseif ctx.focus and ctx.focus.npc and not ctx.focus.immune and dist(hx, hy, ctx.focus.x, ctx.focus.y) <= rng + 20 then
+		elseif ctx.focus and ctx.focus.npc and not ctx.focus.immune and dist(hx, hy, ctx.focus.x, ctx.focus.y) <= rng + (ctx.kiting and 0 or 20) then
 			u = ctx.focus
 		end
 		if not u then
-			u = fight.best_unit(hx, hy, units, rng, 0, ctx.focus, true)
+			u = fight.kite_unit(ctx,flx,hx, hy, units, rng, 0, ctx.focus, true)
 		end
 		if u and (u.big or u.hero or not hb.has_mod(u.npc,"modifier_arc_warden_flux")) then
 			return hb.cast_tgt(flx, u.npc, ctx)

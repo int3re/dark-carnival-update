@@ -231,7 +231,7 @@ end
 
 function hb.cast_tgt(ab, tgt, ctx)
 	local cp = Ability.GetCastPoint(ab, false) or Ability.GetCastPoint(ab, true) or 0
-	if not fight.live_target(ctx.hero,tgt) or not cast_route_ok(ctx.tag, ab, Entity.GetAbsOrigin(tgt)) then return rejected(ab,ctx) end
+	if not fight.target_ready(ctx,ab,tgt) or not cast_route_ok(ctx.tag, ab, Entity.GetAbsOrigin(tgt)) then return rejected(ab,ctx) end
 	if Ability.CastTarget(ab, tgt, false, ctx.push == true, true, ctx.tag) == false then return rejected(ab,ctx) end
 	mark(ab)
 	ctx.cast_name = Ability.GetName(ab)

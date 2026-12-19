@@ -444,7 +444,7 @@ end
 --#region 60Hz Bullet-Hell Solver (Instant Frame-0 Reaction, Exit Hysteresis, Predictive Intercept, Order Gate)
 
 local WHEEL_DELAY = 0.09 -- base reaction delay; auto-scaled upward with live NetChannel latency!
-local WHEEL_ORDER = {lag=WHEEL_DELAY}
+local WHEEL_ORDER = {lag=WHEEL_DELAY,forecast_hold=0.55}
 local lat_cache = {t = -1, v = 0.05}
 local function auto_latency()
 	local now_c = os.clock()
@@ -2166,6 +2166,19 @@ function D.stall_lane(stalls,hx,hy,dx,dy,dist,t)
 	return dot,back
 end
 
+-- A confirmed movement towards the same gap has already paid some of
+-- the turn and command delay. Never discount a stalled or replaced order.
+function D.wheel_delay(c,hero,t,turn,lag)
+	if not c or not c.sent or not c.wheel_sent or not c.progress or c.hero~=hero
+		or t<c.wheel_sent or t-c.wheel_sent>0.75 or not NPC.IsRunning(hero) then return turn,lag end
+	local p=Entity.GetAbsOrigin(hero)
+	local dx,dy=c.x-p.x,c.y-p.y
+	local fx,fy=hero_forward(hero)
+	if not fx or dx*fx+dy*fy<0.92*math.sqrt(dx*dx+dy*dy) then return turn,lag end
+	local elapsed=t-c.wheel_sent
+	return math.max(0,turn-elapsed),math.min(lag,math.max(0.06,turn+lag-elapsed))
+end
+
 local function find_best_escape(hero, hpos, def, q, filter_fn, ctx, spot_sz)
 	local hx, hy, hz_z = hpos.x, hpos.y, hpos.z or 0
 	local t = def.gt
@@ -2292,6 +2305,8 @@ local function find_best_escape(hero, hpos, def, q, filter_fn, ctx, spot_sz)
 			-- Skip useless <10u micro-steps when actively escaping non-wheel danger (eliminates STEP d=1..5 rim jitter!)
 			if not ((q.danger > 0 or q.outside_safe) and not is_wheel and not spot_sz and dist < 10) then
 			local ft = face_time(hero, cx, cy, hz_z)
+			wheels.lag=w_lag
+			if c.is_commit and is_wheel then ft,wheels.lag=D.wheel_delay(D.commit,hero,t,ft,w_lag) end
 			local t_reach = dist / ms + ft
 			wheels.safe_only = best_rank == 3
 				wheels.dot=moving and cur_ux and dist>10 and (dx*cur_ux+dy*cur_uy)/dist or nil
@@ -2456,7 +2471,7 @@ local function find_best_escape(hero, hpos, def, q, filter_fn, ctx, spot_sz)
 				end
 			end
 			if has_wheels and (rank == 3 or (overlap and not seg.wheel_direct)) then
-				sc = sc - wheel_future_risk(cx,cy,t+t_reach,t,def.hull,flying_w,spawn_w,w_ax,w_ay,hx,hy,ft,w_lag)
+				sc = sc - wheel_future_risk(cx,cy,t+t_reach,t,def.hull,flying_w,spawn_w,w_ax,w_ay,hx,hy,ft,wheels.lag)
 			end
 			if is_wheel and rank>=2.5 and dist>10 and cur_ux then
 					local dot=(dx*cur_ux+dy*cur_uy)/dist
@@ -3224,6 +3239,35 @@ function D.wheel_lift(hero,p,def,q,walk)
 end
 
 -- Last-Millisecond Defensive Escape (when walking out is impossible or hero is rooted/boxed in)
+-- Astral Step travels at least the minimum even if the click was closer.
+-- Test the actual endpoint at cast time, including the turn and network delay.
+function D.astral_landing(hero,ab,from,to,def,tti)
+	local st=Enum.ModifierState
+	if def.tethered or (st.MODIFIER_STATE_ROOTED and NPC.HasState(hero,st.MODIFIER_STATE_ROOTED))
+		or (st.MODIFIER_STATE_SILENCED and NPC.HasState(hero,st.MODIFIER_STATE_SILENCED))
+		or (Ability.IsActivated and not Ability.IsActivated(ab)) or Ability.IsHidden(ab) then return end
+	if Ability.GetCurrentCharges then
+		local ok,n=pcall(Ability.GetCurrentCharges,ab)
+		if ok and n==0 then return end
+	end
+	local dx,dy=to.x-from.x,to.y-from.y
+	local len=math.sqrt(dx*dx+dy*dy)
+	local lo=cookie_value(ab,"min_travel_distance",200)
+	local range=Ability.GetCastRange(ab) or 0
+	local hi=cookie_value(ab,"max_travel_distance",range>0 and range or 800)
+	if range>0 then hi=math.min(hi,range+(NPC.GetCastRangeBonus(hero) or 0)) end
+	if len<1 or math.max(lo,len)>hi then return end
+	local scale=math.max(lo,len)/len
+	local x,y,z=from.x+dx*scale,from.y+dy*scale,from.z or 0
+	local delay=(Ability.GetCastPoint(ab,false) or 0.2)+face_time(hero,x,y,z)+auto_latency()
+	if tti>0 and delay>=tti then return end
+	if not D.roshan_path(def,from.x,from.y,x,y) or not check_walkable(from.x,from.y,x,y,z) then return end
+	local land=HAZ.eval_segment(x,y,x,y,def.gt+delay,def.ms,nil,0,{hull=def.hull,forecast_hold=0.55})
+	if land.end_danger==0 and not (land.outside_safe or land.imminent_mid or land.guarded or land.other_hit or land.wheel_hits) then
+		return Vector(x,y,z)
+	end
+end
+
 local function try_defensive_escape(hero, hpos, def, q, best_pt, items_allowed)
 	if q.precaution_only and not q.outside_safe then return false end
 	local t = os.clock()
@@ -3268,6 +3312,7 @@ local function try_defensive_escape(hero, hpos, def, q, best_pt, items_allowed)
                         if s.end_danger==0 and not (s.outside_safe or s.imminent_mid or s.other_hit or s.guarded or s.wheel_now or s.wheel_direct)
                             and wheel_future_risk(x,y,def.gt,def.gt,def.hull,lanes,spawns)<100
                             and cast(ab,Ability.CastPosition,Vector(x,y,hpos.z)) then
+                            if shared.note_blink then shared.note_blink(hero,{x=x,y=y}) end
                             return true,"Blink"
                         end
                     end
@@ -3287,8 +3332,18 @@ local function try_defensive_escape(hero, hpos, def, q, best_pt, items_allowed)
 				local item = nm:sub(1,5) == "item_"
 				local ab
 				if item then if items_allowed then ab = NPC.GetItem(hero,nm,false) end else ab = NPC.GetAbility(hero,nm) end
-				if ab and Entity.IsAbility(ab) and (Ability.GetCastRange(ab) or 0) >= dist
-					and cast(ab,Ability.CastPosition,pos) then return true, item and "Blink" or nm end
+				if ab and Entity.IsAbility(ab) then
+					local dest
+					if nm=="void_spirit_astral_step" or nm=="void_spirit_astral_step_dc" then
+						dest=D.astral_landing(hero,ab,hpos,pos,def,tti)
+					elseif (Ability.GetCastRange(ab) or 0)>=dist then
+						dest=pos
+					end
+					if dest and cast(ab,Ability.CastPosition,dest) then
+						if item and shared.note_blink then shared.note_blink(hero,dest) end
+						return true,item and "Blink" or nm
+					end
+				end
 			end
 		end
 		local fx,fy = hero_forward(hero)
@@ -3490,6 +3545,9 @@ local function issue_dodge_move(hero, pt, hx, hy, why, hold, def, filter_fn, for
 	if not hold and D.commit then
 		if D.commit.sent then D.commit.retried=true end
 		D.commit.sent=true
+		D.commit.wheel_sent=def and hz and hz.wheel and def.gt or nil
+	elseif hold and D.commit then
+		D.commit.wheel_sent=nil
 	end
 	-- Only an accepted move can own the next few frames. A hold, another
 	-- threat, a suppressed retry or a rejected order cannot renew this.
@@ -4108,17 +4166,17 @@ function D.tick(hero, ctx)
 		and not spot_sz and not track and q.danger<=0 and not q.outside_safe and NPC.IsRunning(hero) then
 		local left=(c.x-hx)^2+(c.y-hy)^2
 		if left>38^2 and left<(c.remaining+20)^2 then
-			local path=HAZ.eval_segment(hx,hy,c.x,c.y,def.gt,def.ms,filter_fn,
-				face_time(hero,c.x,c.y,hz_z),WHEEL_ORDER)
+			local ft,lag=D.wheel_delay(c,hero,def.gt,face_time(hero,c.x,c.y,hz_z),WHEEL_ORDER.lag)
+			local path=HAZ.eval_segment(hx,hy,c.x,c.y,def.gt,def.ms,filter_fn,ft,
+				{lag=lag,other_ms=def.other_ms,forecast_hold=0.55})
 			if path.wheel_hits and path.first_hit and path.first_hit.wheel then
 				q.primary,q.min_tti,q.danger=path.first_hit,path.min_tti,path.max_danger
 				q.max_tier,q.all_exact_tti,predictive_intercept=path.max_tier,false,true
 			elseif not path.outside_safe and not path.imminent_mid and path.end_danger==0
 				and not path.other_hit and not path.wheel_hits and (not path.wheel_gap or path.wheel_gap>=12) then
 				local lanes,spawns=collect_wheels(def.gt)
-				local ft=face_time(hero,c.x,c.y,hz_z)
 				local score=wheel_future_risk(c.x,c.y,def.gt+ft+math.sqrt(left)/def.ms,def.gt,
-					def.hull,lanes,spawns,nil,nil,hx,hy,ft,WHEEL_ORDER.lag)
+					def.hull,lanes,spawns,nil,nil,hx,hy,ft,lag)
 				if score<1800 then
 					D.active,D.state,D.last_reason=true,"step","wheel_finish"
 					return true
@@ -4464,13 +4522,16 @@ function D.tick(hero, ctx)
 				local _, c_blockers = collect_enemies(hero, hpos,false,def.gt,true)
 				if ok_d and clear and not segment_bodyblocked(hx,hy,D.commit.x,D.commit.y,def.hull,c_blockers) then
 					local ft = face_time(hero,D.commit.x,D.commit.y,hz_z)
-					local cseg = HAZ.eval_segment(hx, hy, D.commit.x, D.commit.y, def.gt, def.ms, filter_fn,ft,{lag=WHEEL_ORDER.lag,look=volley_window(q),other_ms=def.other_ms})
-					local replan = false
+					local lag=WHEEL_ORDER.lag
+					if q.primary and q.primary.wheel then ft,lag=D.wheel_delay(D.commit,hero,def.gt,ft,lag) end
+					local cseg = HAZ.eval_segment(hx, hy, D.commit.x, D.commit.y, def.gt, def.ms, filter_fn,ft,
+						{lag=lag,look=volley_window(q),other_ms=def.other_ms,forecast_hold=0.55})
+					local replan = cseg.forecast_hit
 					if q.primary and q.primary.wheel then
 						local lanes,spawns = collect_wheels(def.gt)
 						local score = wheel_future_risk(D.commit.x,D.commit.y,def.gt+ft+cd/def.ms,def.gt,
-							def.hull,lanes,spawns,nil,nil,hx,hy,ft,WHEEL_ORDER.lag)
-						replan = score >= 1800
+							def.hull,lanes,spawns,nil,nil,hx,hy,ft,lag)
+						replan = replan or score >= 1800
 					end
 					if (q.primary and q.primary.frog_fan and cseg.fan_gap and cseg.fan_gap<22)
 					or (cseg.bounce_gap and cseg.bounce_gap<0) or (cseg.bounce_slack and cseg.bounce_slack<0)

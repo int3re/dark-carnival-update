@@ -114,7 +114,7 @@ function hb.oracle(hero,ctx,allow_fn)
 	if fend and hb.ready_ok(hero,fend,ctx) and not hb.oracle_edict and hb.can_channel(ctx,250) then
 		local rng=hb.ab_range(hero,fend,850)
 		local radius=hb.radius(fend,400)
-		local u=fight.best_unit(hx,hy,units,rng,radius,ctx.focus,true)
+		local u=fight.kite_unit(ctx,fend,hx,hy,units,rng,radius,ctx.focus,true)
 		if fight.volley_target(u) then
 			local n=hb.future_hits(units,u.x,u.y,radius,0.35)
 			if n>=(wheel and 2 or 3) or fight.elite(u) then return hb.cast_tgt(fend,u.npc,ctx) end

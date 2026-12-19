@@ -26,8 +26,32 @@ function fight.live_target(hero,target)
 	return true
 end
 
-function fight.target_order(ctx,ab,target)
+-- While retreating, an out-of-range targeted cast is a move order in disguise.
+-- Use the ability's actual range before scoring, then recheck the live target.
+local function kite_limit(ctx,ab)
+	if ctx.tag~="dc_selfplay" or not ctx.kiting or not ab then return end
+	local r=Ability.GetCastRange(ab) or 0
+	if r>0 then return r+(NPC.GetCastRangeBonus(ctx.hero) or 0) end
+end
+
+function fight.kite_unit(ctx,ab,hx,hy,units,range,radius,focus,magic)
+	local limit=kite_limit(ctx,ab)
+	return fight.best_unit(hx,hy,units,limit and math.min(limit,range) or range,radius,focus,magic,limit~=nil)
+end
+
+function fight.target_ready(ctx,ab,target)
 	if not fight.live_target(ctx.hero,target) then return false end
+	local limit=kite_limit(ctx,ab)
+	if limit and Entity.GetTeamNum(ctx.hero)~=Entity.GetTeamNum(target) then
+		local x,y=origin(ctx.hero)
+		local tx,ty=origin(target)
+		if (x-tx)^2+(y-ty)^2>limit*limit then return false end
+	end
+	return true
+end
+
+function fight.target_order(ctx,ab,target)
+	if not fight.target_ready(ctx,ab,target) then return false end
 	return Ability.CastTarget(ab,target,false,ctx.push==true,true,ctx.tag)
 end
 
@@ -218,6 +242,9 @@ local function cast_point(ability, x, y, ctx)
 	local accepted = Ability.CastPosition(ability, pos, false, ctx.push == true, true, ctx.tag)
 	if accepted == false then return false end
 	local name = Ability.GetName(ability)
+	if control.note_blink and fight.ITEMS[name] and fight.ITEMS[name].role=="blink" then
+		control.note_blink(ctx.hero,pos)
+	end
 	if name == "shredder_chakram" or name == "shredder_chakram_2" or name == "shredder_twisted_chakram" then
 		local hx, hy = origin(ctx.hero)
 		local speed = special(ability, {"speed", "projectile_speed"})
@@ -367,7 +394,7 @@ local function ally_stats(ctx)
 	local team = Entity.GetTeamNum(hero)
 	local near = Heroes.InRadius(Vector(hx, hy, 0), 1150, team, Enum.TeamType.TEAM_FRIEND, true, true)
 	for _, u in ipairs(near or {}) do
-		if u ~= hero and Entity.IsAlive(u) and not NPC.IsIllusion(u) then
+		if u ~= hero and Entity.IsAlive(u) and not NPC.IsIllusion(u) and not fight.is_double(u) then
 			local uhp = Entity.GetHealth(u) / math.max(1, Entity.GetMaxHealth(u))
 			if uhp < min_hp then min_hp, hurt_u = uhp, u end
 			local mxm = NPC.GetMaxMana(u)
@@ -576,7 +603,7 @@ function fight.cast_spell(ability, ctx)
 			local best_mp = 0.55
 			if ok_r and type(allies) == "table" then
 				for _, a in ipairs(allies) do
-					if a ~= hero and Entity.IsAlive(a) and not NPC.IsIllusion(a) then
+					if a ~= hero and Entity.IsAlive(a) and not NPC.IsIllusion(a) and not fight.is_double(a) then
 						local mx = NPC.GetMaxMana(a) or 0
 						if mx > 0 then
 							local mp = (NPC.GetMana(a) or 0) / mx
@@ -613,7 +640,7 @@ function fight.cast_spell(ability, ctx)
 			return true
 		end
 		-- Vanilla fallback if ever enemy-targetable
-		local u = fight.best_unit(hx, hy, units, math.max(range, 850), 0, ctx.focus, true)
+		local u = fight.kite_unit(ctx, ability, hx, hy, units, math.max(range, 850), 0, ctx.focus, true)
 		if not u or not (u.big or u.hero or u.hp > 600) then return false end
 		if not cast_route_ok(ctx.tag, ability, Entity.GetAbsOrigin(u.npc)) then return false end
 		if fight.target_order(ctx,ability,u.npc)==false then return false end
@@ -659,7 +686,7 @@ function fight.cast_spell(ability, ctx)
 				return true
 			end
 		end
-		local u = fight.best_unit(hx, hy, units, math.max(range, 600), 0, ctx.focus, false)
+		local u = fight.kite_unit(ctx, ability, hx, hy, units, math.max(range, 600), 0, ctx.focus, false)
 		if not u or (not u.big and not u.hero and (u.hp or 0) < attack_damage(hero) * 3.0) then return false end
 		if not cast_route_ok(ctx.tag, ability, Entity.GetAbsOrigin(u.npc)) then return false end
 		if fight.target_order(ctx,ability,u.npc)==false then return false end
@@ -696,7 +723,7 @@ function fight.cast_spell(ability, ctx)
 		local heal_t, heal_p = nil, 0.45
 		if ok_r and type(allies) == "table" then
 			for _, a in ipairs(allies) do
-				if Entity.IsAlive(a) and not NPC.IsIllusion(a) then
+				if Entity.IsAlive(a) and not NPC.IsIllusion(a) and not fight.is_double(a) then
 					local ahp = Entity.GetHealth(a) / math.max(1, Entity.GetMaxHealth(a))
 					if NPC.HasModifier(a, "modifier_oracle_false_promise") or NPC.HasModifier(a, "modifier_oracle_false_promise_timer") then
 						heal_t = a; break
@@ -712,7 +739,7 @@ function fight.cast_spell(ability, ctx)
 			mark(ability)
 			return true
 		end
-		local u = fight.best_unit(hx, hy, units, math.max(range, 850), 0, ctx.focus, true)
+		local u = fight.kite_unit(ctx, ability, hx, hy, units, math.max(range, 850), 0, ctx.focus, true)
 		if not u then return false end
 		if not cast_route_ok(ctx.tag, ability, Entity.GetAbsOrigin(u.npc)) then return false end
 		if fight.target_order(ctx,ability,u.npc)==false then return false end
@@ -806,7 +833,7 @@ function fight.cast_spell(ability, ctx)
 		mark(ability)
 		return true
 	elseif info.kind == "unit" then
-		local u = fight.best_unit(hx, hy, units, math.max(range, 150), info.radius, ctx.focus, true)
+		local u = fight.kite_unit(ctx, ability, hx, hy, units, math.max(range, 150), info.radius, ctx.focus, true)
 		if not u then return false end
 		-- Never waste a single-target ultimate (Laguna, Finger, Assassinate, Nether Strike, Omni Slash...) on a low-HP trash creep!
 		if precious(ability) and not u.big and not u.hero and (u.hp or 0) < attack_damage(hero) * 2.5 then

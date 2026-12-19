@@ -67,7 +67,7 @@ function hb.kotl(hero, ctx, allow_fn)
 				return hb.cast_pos(rb, x, y, ctx)
 			end
 		elseif has(beh, B_UNIT) then
-			local u = fight.best_unit(hx, hy, units, rng, 0, ctx.focus, true)
+			local u = fight.kite_unit(ctx,rb,hx, hy, units, rng, 0, ctx.focus, true)
 			if u then return hb.cast_tgt(rb, u.npc, ctx) end
 		end
 	end

@@ -4691,6 +4691,34 @@ local function finaleChecks3897()
     run.on=true
     p.ui.enable:Set(true)
     hud(first,false)
+    do
+        local start=hero.pos
+        local dest=Vector(start.x+1110,start.y,start.z)
+        run.stage_teleported=nil
+        local objective={}
+        run.pickup_watch,run.path=objective,{}
+        shared.note_blink(hero,dest)
+        hero.pos=dest
+        hud(first,false)
+        assert(not run.stage_teleported and run.pickup_watch==objective and not run.path and not run.blink,
+            "Blink reset room objectives or reused pre-blink path")
+        shared.note_blink(hero,start)
+        world.t=world.t+1.4
+        hero.pos=start
+        hud(first,false)
+        assert(run.stage_teleported and not run.pickup_watch and not run.blink,"stale Blink hid a room teleport")
+        run.stage_teleported=nil
+        shared.note_blink(hero,Vector(start.x+1800,start.y,start.z))
+        hero.pos=dest
+        hud(first,false)
+        assert(run.stage_teleported,"unrelated teleport ignored")
+        run.stage_teleported=nil
+        shared.note_blink(hero,start)
+        hero.pos=start
+        hud("combat_14_test",false)
+        assert(run.stage_teleported and not run.blink,"Blink suppressed room transition")
+        hud(first,false)
+    end
     hud(first,true)
     assert(not p.backstage_open(),"first form opened exit")
     assert(not shared.match_final_clear and not shared.final_boss_killed,"first form credited as match victory")
@@ -4867,6 +4895,52 @@ local function dodgeChecks3897()
             vx=vx,vy=vy,spd=speed,ux=vx/speed,uy=vy/speed,dist=dist,t=3,dt="pure",bkb=true}
     end
     do
+        local list=clear()
+        local a=ability("void_spirit_astral_step_dc",{range=1150,cast_point=0.07,behavior=B_POINT,
+            specials={min_travel_distance=280,max_travel_distance=820}})
+        local def={gt=world.t,ms=350,hull=24}
+        local function land(d,tti) return D.astral_landing(hero,a,hero.pos,Vector(d,0,128),def,tti or 0.38) end
+        local p=land(120)
+        assert(p and p.x==280 and not land(0) and not land(840) and not land(400,0.05),"Astral limits/deadline")
+        local charges=Ability.GetCurrentCharges
+        Ability.GetCurrentCharges=function() return 0 end
+        assert(not land(450),"Astral without charges")
+        Ability.GetCurrentCharges=charges
+        def.tethered=true
+        assert(not land(450),"Astral while tethered")
+        def.tethered=nil
+        list[1]={sh="zone",x=280,y=0,r=54,t=3,dt="pure",t0=world.t,t_exp=world.t+2}
+        assert(not land(120),"unexamined minimum-distance landing")
+        list=clear()
+        local proj={wheel=true,sh="wheel_proj",x=500,y=-310,w=70,r=70,t=3,t0=world.t,t_exp=world.t+4,
+            ordinal=4,batch={seen=3,first=1,last=3,start=world.t,time=world.t+0.20,vx=0,vy=800,speed=800}}
+        list[1]=proj
+        local function forecast()
+            return H.eval_segment(0,0,500,0,world.t,2000,nil,0,{lag=0.02,hull=24,forecast_hold=0.55})
+        end
+        local seg=forecast()
+        assert(seg.forecast_hit and seg.wheel_hits and not seg.wheel_direct and not H.wheel_impact(500,0,world.t,24),
+            "projected saw missed or treated as live")
+        proj.y=-900
+        assert(not forecast().forecast_hit,"saw much later than planned stop")
+        proj.y,proj.batch.vy=-310,-800
+        assert(not forecast().forecast_hit,"saw moving away")
+        proj.batch.vy,proj.batch.invalid=800,true
+        assert(not forecast().forecast_hit,"unconfirmed batch")
+    end
+    do
+        local c={hero=hero,x=220,y=0,sent=true,wheel_sent=world.t-0.18}
+        hero.move_to=Vector(220,0,128)
+        local function delay() return D.wheel_delay(c,hero,world.t,0.10,0.14) end
+        assert(delay()==0.10,"discounted blocked move")
+        c.progress=true
+        local turn,lag=delay()
+        assert(turn==0 and math.abs(lag-0.06)<0.001,"reapplied full latency while moving")
+        c.x=-220
+        assert(delay()==0.10,"discounted reversal")
+        c.x,c.wheel_sent=220,world.t+0.12
+        assert(delay()==0.10,"discounted old match")
+        hero.move_to=nil
         local function crossed(y,sent)
             local c={x=100,y=y,obs_t=world.t,hero=hero,obs_x=0,obs_y=0,sent=sent}
             return D.step_finished(c,180,0,hero,world.t+0.12,24)
@@ -7063,6 +7137,25 @@ local function hero_regressions3895()
     Ability.CastPosition=function(a,p) used,where=a,p end
     Ability.CastTarget=function(a,u) used,who=a,u end
     do
+        local ab=ability("dazzle_poison_touch",{behavior=B_UNIT,range=600})
+        equip("dazzle",ab)
+        local a,b=unit(619,2400),unit(560,2400)
+        a.weight=120
+        local ctx=f.context(hero,{a,b},a,"dc_selfplay",false)
+        ctx.kiting=true
+        assert(f.kite_unit(ctx,ab,0,0,ctx.units,850,0,a,true)==b,"kiting chose a distant target")
+        b.npc.pos=Vector(620,0,128)
+        assert(not hb.cast_tgt(ab,b.npc,ctx) and not used,"retreat turned into an approach")
+        ctx.kiting=false
+        assert(f.kite_unit(ctx,ab,0,0,ctx.units,600,0,a,true)==a,"normal combat lost hull allowance")
+        ctx.kiting=true
+        local bonus=NPC.GetCastRangeBonus
+        NPC.GetCastRangeBonus=function() return 50 end
+        assert(f.kite_unit(ctx,ab,0,0,ctx.units,650,0,a,true)==a)
+        assert(hb.cast_tgt(ab,a.npc,ctx) and who==a.npc,"in-range counterattack lost")
+        NPC.GetCastRangeBonus=bonus
+    end
+    do
         local a=ability("mirana_celestial_quiver",{hidden=true})
         local b=ability("mirana_celestial_quiver_dc",{behavior=4096+B_UNIT})
         equip("mirana",a,b)
@@ -7242,6 +7335,14 @@ local function hero_regressions3895()
     do
         local m=npc("npc_dota_hero_arc_warden",2,80,0,{is_hero=true,mods={modifier_arc_warden_tempest_double_dc=true}})
         assert(f.is_double(m) and not f.is_double(hero))
+        local allies=Heroes.InRadius
+        Heroes.InRadius=function() return {m} end
+        local ctx=f.context(hero,{},nil,"dc_selfplay",false)
+        ctx.hp,ctx.mana=1,1
+        m.hp,m.max_hp,m.mana,m.max_mana=1,500,0,500
+        local item=ability("item_mekansm",{behavior=B_NO_TARGET})
+        assert(not f.use_item(item,ctx) and ctx._ally_hp==1 and ctx._ally_mana==1,"Tempest Double triggered team recovery")
+        Heroes.InRadius=allies
         local pressure={first=world.t-0.6,hits=3,now=100,last=0}
         local hp,bar=hero.hp,hero.barriers
         hero.hp,hero.barriers=180,nil

@@ -1628,6 +1628,7 @@ function plates.use_door_mobility(hero, pos, through_pt, dist_exit, is_stalled)
 				if bl and Ability.IsCastable(bl, mana_now) and (Ability.GetCooldown(bl) or 0) <= 0.05
 					and scope.spot.landing_safe(hero,through_pt.x,through_pt.y,0.12,false,true)
 					and Ability.CastPosition(bl, through_pt, false, cb, true, TAG)~=false then
+					shared.note_blink(hero,through_pt)
 					think_log("MOVE", "door_blink", string.format("Блинк в открытую дверь (%.0f,%.0f) d=%.0f!", through_pt.x, through_pt.y, dist_exit), 2.0)
 					return true
 				end

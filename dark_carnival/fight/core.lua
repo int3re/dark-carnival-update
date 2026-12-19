@@ -1264,13 +1264,13 @@ end
 
 -- Only rank reachable targets. A bounce can gain more from a cluster than from
 -- the current target. Keep a preference for a focused boss on close scores.
-function fight.best_unit(hx, hy, units, range, radius, focus, magic)
+function fight.best_unit(hx, hy, units, range, radius, focus, magic, strict)
 	local best, pick = -math.huge, nil
 	local splash = radius and radius > 0
 	for _, u in ipairs(units) do
 		if u.visible ~= false and not u.decoy and not u.attack_only and (u.hp or 1) > 0 and not (magic and u.immune) then
 			local d = dist(hx,hy,u.x,u.y)
-			if d <= range + math.min(40, u.hull or 0) then
+			if d <= range + (strict and 0 or math.min(40, u.hull or 0)) then
 				local preferred = u == focus or (focus and focus.npc and u.npc == focus.npc)
 				local score = (u.weight or 1) + (preferred and 0.6 or 0) - d*0.0002
 				if splash then

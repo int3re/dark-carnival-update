@@ -133,8 +133,9 @@ local function inv_safe_cast_pos(hero,ab,pos,push,tag)
 	return inv_fallback(hero,Enum.UnitOrder.DOTA_UNIT_ORDER_CAST_POSITION,ab,nil,pos,push,tag)
 end
 
-local function inv_safe_cast_target(hero,ab,target,push,tag)
-	if fight.reflecting(hero,target) then return false end
+local function inv_safe_cast_target(hero,ab,target,push,ctx)
+	if not fight.target_ready(ctx,ab,target) then return false end
+	local tag=ctx.tag
 	if not cast_route_ok(tag,ab,Entity.GetAbsOrigin(target)) then return false end
 	local ok,accepted=pcall(Ability.CastTarget,ab,target,false,push,true,tag)
 	if ok then return accepted~=false end
@@ -776,10 +777,10 @@ local function inv_eval_cast(hero, canon, ab, ctx, do_cast)
 		local ok_r, cr = false, 0
 		if ab then ok_r, cr = pcall(Ability.GetCastRange, ab) end
 		local range = math.max((ok_r and cr) or 1000, 950) + bonus
-		local u = fight.best_unit(hx, hy, units, range, 0, ctx.focus, true)
+		local u = fight.kite_unit(ctx,ab,hx, hy, units, range, 0, ctx.focus, true)
 		if not u or u.immune or NPC.HasModifier(u.npc, "modifier_invoker_cold_snap") or (not u.big and not u.hero and u.hp < attack_damage(hero) * 1.2) then return false, 0 end
 		if do_cast and ab then
-			if inv_safe_cast_target(hero, ab, u.npc, push, ctx.tag) then
+			if inv_safe_cast_target(hero, ab, u.npc, push, ctx) then
 				pcall(mark, ab)
 				inv_record_cast(canon, ab, t)
 				return true, 0.05

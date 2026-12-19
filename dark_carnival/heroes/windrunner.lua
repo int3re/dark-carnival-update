@@ -101,7 +101,7 @@ function hb.windrunner(hero, ctx, allow_fn)
 		if ctx.boss_fight then
 			if fight.boss_available(ctx.boss_u) and dist(hx,hy,ctx.boss_u.x,ctx.boss_u.y)<=rng then u=ctx.boss_u end
 		else
-			u=fight.best_unit(hx,hy,units,rng,0,ctx.focus,false)
+			u=fight.kite_unit(ctx,ff,hx,hy,units,rng,0,ctx.focus,false)
 		end
 		if fight.volley_target(u,true) and (u.big or u.hero or (u.hp or 0) >= attack_damage(hero) * 3.0) then
 			return hb.cast_tgt(ff, u.npc, ctx)

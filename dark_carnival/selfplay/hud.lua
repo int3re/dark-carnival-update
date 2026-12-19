@@ -110,6 +110,13 @@ local function stage_clear()
 	end
 end
 
+-- Only a recent cast by this hero near the actual landing can explain a
+-- long jump. A new stage or an airlock always wins over a pending Blink.
+function shared.note_blink(hero,pos)
+	if not hero or not pos or hero~=Heroes.GetLocal() then return end
+	run.blink={hero=hero,x=pos.x,y=pos.y,room=run.encounter or "",at=now()}
+end
+
 local function read_hud()
 	local was_airlock = run.in_airlock
 	local game_hud = hud_panel("DarkCarnivalGameHUD")
@@ -212,36 +219,14 @@ local function read_hud()
 		if run.sready_reset then run.sready_reset(run.encounter or "") end
 		if plates.get_scene_lists then plates.get_scene_lists(true) end
 	end
-	-- Also detect instant room-to-room teleports (>950u jump, e.g. entering a minigame or boss arena)
-	-- so stale backstage pads/props/paths behind walls are purged immediately!
-	do
-		local lh_tp = Heroes.GetLocal()
-		if lh_tp and Entity.IsAlive(lh_tp) then
-			local hp_tp = Entity.GetAbsOrigin(lh_tp)
-			if run.last_hero_pos and (hp_tp - run.last_hero_pos):Length2D() > 950 then
-				if not run.in_airlock then
-					local prev_pos = Vector(run.last_hero_pos.x, run.last_hero_pos.y, run.last_hero_pos.z or 0)
-					run.prev_room_pos = prev_pos
-					if plates.retire_airlock then plates.retire_airlock(prev_pos) end
-					run.stage_start_pos = hp_tp
-					run.stage_start_at = now()
-					run.stage_teleported = true
-					run.plate_spot, run.plate_arrived, run.plate_avoid, run.plate_lock_until = nil, nil, nil, nil
-					run.airlock, run.path, run.progress, run.walk_detour, run.walk_direct = nil, nil, nil, nil, nil
-					run.last_exit_goal, run.to_exit_lock, run.exit_route, run.exit_push, run.exit_push_ban = nil, nil, nil, nil, nil
-					run.nav_cache, run.nav_cache_n, run.path_ok_cache, run.ent_cache = nil, 0, nil, nil
-					run.boss_center_pt, run.pickup_watch, run.pickup_meta = nil, nil, nil
-					if run.side_reset then run.side_reset() end
-					if run.sready_reset then run.sready_reset(run.encounter or "") end
-					if plates.get_scene_lists then plates.get_scene_lists(true) end
-				end
-			end
-			run.last_hero_pos = hp_tp
-		end
-	end
 	local prev_enc = run.encounter or ""
 	local t_hud = os.clock()
-	local need_hud_poll = (run.in_airlock ~= was_airlock) or (t_hud >= (run._obj_hud_next or 0))
+	if run.blink and (run.al_read_at<run.blink.at or run.al_read_at-run.blink.at>1.2
+		or run.in_airlock or was_airlock or run.blink.hero~=Heroes.GetLocal()) then run.blink=nil end
+	local lh_tp=Heroes.GetLocal()
+	local hp_tp=lh_tp and Entity.IsAlive(lh_tp) and Entity.GetAbsOrigin(lh_tp)
+	local jumped=hp_tp and run.last_hero_pos and (hp_tp-run.last_hero_pos):Length2D()>950
+	local need_hud_poll = jumped or (run.in_airlock ~= was_airlock) or (t_hud >= (run._obj_hud_next or 0))
 	if need_hud_poll then
 		run.encounter = ""
 		shared.next_boss_stage=nil
@@ -255,7 +240,38 @@ local function read_hud()
 		shared.run_stage = run.encounter
 		shared.encounter = run.encounter
 	end
+	-- Also detect instant room-to-room teleports (>950u jump, e.g. entering a minigame or boss arena)
+	-- so stale backstage pads/props/paths behind walls are purged immediately!
+	if hp_tp then
+		if jumped then
+			local b=run.blink
+			run.blink=nil
+			local landed=b and run.encounter==b.room
+				and (hp_tp.x-b.x)^2+(hp_tp.y-b.y)^2<=160^2
+			if landed then
+				-- The path starts behind us, but the stage and its objectives are unchanged.
+				run.path,run.progress,run.walk_detour,run.walk_direct=nil,nil,nil,nil
+			elseif not run.in_airlock then
+				local prev_pos = Vector(run.last_hero_pos.x, run.last_hero_pos.y, run.last_hero_pos.z or 0)
+				run.prev_room_pos = prev_pos
+				if plates.retire_airlock then plates.retire_airlock(prev_pos) end
+				run.stage_start_pos = hp_tp
+				run.stage_start_at = now()
+				run.stage_teleported = true
+				run.plate_spot, run.plate_arrived, run.plate_avoid, run.plate_lock_until = nil, nil, nil, nil
+				run.airlock, run.path, run.progress, run.walk_detour, run.walk_direct = nil, nil, nil, nil, nil
+				run.last_exit_goal, run.to_exit_lock, run.exit_route, run.exit_push, run.exit_push_ban = nil, nil, nil, nil, nil
+				run.nav_cache, run.nav_cache_n, run.path_ok_cache, run.ent_cache = nil, 0, nil, nil
+				run.boss_center_pt, run.pickup_watch, run.pickup_meta = nil, nil, nil
+				if run.side_reset then run.side_reset() end
+				if run.sready_reset then run.sready_reset(run.encounter or "") end
+				if plates.get_scene_lists then plates.get_scene_lists(true) end
+			end
+		end
+		run.last_hero_pos = hp_tp
+	end
 	if run.encounter ~= prev_enc then
+		run.blink=nil
 		if run.encounter ~= "" and run.outpost_room~=run.encounter then
 			run.outpost_room=run.encounter
 			run.outposts_cleared,run.obj_done=nil,nil
