@@ -4867,6 +4867,28 @@ local function dodgeChecks3897()
             vx=vx,vy=vy,spd=speed,ux=vx/speed,uy=vy/speed,dist=dist,t=3,dt="pure",bkb=true}
     end
     do
+        local function crossed(y,sent)
+            local c={x=100,y=y,obs_t=world.t,hero=hero,obs_x=0,obs_y=0,sent=sent}
+            return D.step_finished(c,180,0,hero,world.t+0.12,24)
+        end
+        assert(crossed(10,true) and not crossed(80,true) and not crossed(0,false))
+        local set={lane(-600,-60,800,0,1800),lane(-600,300,800,0,1800),
+            lane(-45,-700,0,700,1600),lane(245,-700,0,700,1600)}
+        local hits=0
+        local function candidate(x,y)
+            assert(math.abs(x-100)<0.001 and math.abs(y-120)<0.001)
+            hits=hits+1
+        end
+        D.crossing_gaps(candidate,set,0,0,world.t,1,0,120,24)
+        set[4].dist=400
+        D.crossing_gaps(candidate,set,0,0,world.t,1,0,120,24)
+        set[4].dist,set[4].t0=1600,world.t-5
+        D.crossing_gaps(candidate,set,0,0,world.t,1,0,120,24)
+        set[4].t0,set[4].x=world.t,100
+        D.crossing_gaps(candidate,set,0,0,world.t,1,0,120,24)
+        assert(hits==1,"crossing saws: finite path, elapsed and narrow rows")
+    end
+    do
         -- At 600ms a vertical wheel first touches the horizontal route.
         -- Its projection is reachable with 45ms start delay, between the
         -- old 0/90/180ms probes. The projectile ends 0.625ms later.
@@ -5334,6 +5356,36 @@ local function shopChecks3897()
     local main=ability("item_force_staff")
     local id=main.idx
     hero.items={[0]=main}
+    do -- Pilot: a locally held scroll wins over a simultaneous global drop.
+        local old,all=Entity.GetOwner,Abilities.GetAll
+        local gem,other=ability(prefix.."item_stat_bonus"),ability(prefix.."item_stat_bonus")
+        local host=nil
+        Entity.GetOwner=function(e) if e==gem then return host end end
+        Abilities.GetAll=function() return {other} end
+        hero.items[7]=gem
+        local cur,own,local_items=s.affix_set()
+        assert(own[gem.idx] and B.scroll_receipt({},cur,{ability="item_stat_bonus"},local_items)==gem.idx)
+        local pending={id=gem.idx,name=gem.name,host=main,item=id,scroll=gem}
+        assert(not B.scroll_host(pending))
+        host,hero.items[7]=main,nil
+        Abilities.GetAll=function() return {other,gem} end
+        s.affix_set()
+        assert(B.scroll_host(pending) and B.slotted_affixes[gem.idx])
+        host,hero.items[7]=nil,gem
+        s.affix_set()
+        assert(not B.slotted_affixes[gem.idx],"detached scroll stayed locked")
+        hero.items[7],Entity.GetOwner,Abilities.GetAll=nil,old,all
+        B.scroll_handles,B.attached_scrolls=nil,nil
+        local st={equipped={{name="item_cyclone"}}}
+        local c={boss=true,prof={bias={held={double_bubble=true}}}}
+        assert(B.coverage_gain({item="item_wind_waker"},st,c,{"item_cyclone"})==0)
+        assert(B.coverage_gain({item="item_kaya"},st,c,{"item_cyclone"})<0)
+        local card={item="item_kaya",aug={ability="relic_double_bubble_damage"}}
+        assert(B.coverage_gain(card,st,c,{})>0)
+        card.is_curse=true
+        assert(B.coverage_gain(card,st,c,{})==0)
+        io.stdout:write("4.1.8: backpack receipt, host, detach, upgrade and relic tie-break OK\n")
+    end
     do -- partial_grid
         local partial={cells={{slot=0,sockets={{index=0,empty=true},{index=4,empty=true}}}}}
         local count={[id]=2}
@@ -7188,6 +7240,15 @@ local function hero_regressions3895()
         NPC.GetAbilityByIndex=get
     end
     do
+        local m=npc("npc_dota_hero_arc_warden",2,80,0,{is_hero=true,mods={modifier_arc_warden_tempest_double_dc=true}})
+        assert(f.is_double(m) and not f.is_double(hero))
+        local pressure={first=world.t-0.6,hits=3,now=100,last=0}
+        local hp,bar=hero.hp,hero.barriers
+        hero.hp,hero.barriers=180,nil
+        assert(play.pressure_time(hero,pressure,world.t)<1.65)
+        hero.barriers={all={current=200}}
+        assert(play.pressure_time(hero,pressure,world.t)>1.65)
+        hero.hp,hero.barriers=hp,bar
         local ex=ability("invoker_exort",{mana_cost=0,cast_point=0})
         local invoke=ability("invoker_invoke",{mana_cost=0,cast_point=0})
         local sun=ability("invoker_sun_strike_dc",{mana_cost=100,behavior=B_POINT,cast_point=0.05})
@@ -7224,8 +7285,12 @@ local function hero_regressions3895()
         world.t=world.t+1
         assert(f.invoker_step(hero,ctx)=="cast" and where.x>=90 and where.x<=110,"overshot melee contact")
         world.t=world.t+2
-        hero.items.item_dark_carnival_relic_solar_mirror=ability("item_dark_carnival_relic_solar_mirror")
         u.x,u.on_me=950,false
+        u.npc.mods.modifier_invoker_tornado=true
+        assert(f.invoker_step(hero,ctx)=="cast" and where.x==950,"led a suspended unit")
+        u.npc.mods.modifier_invoker_tornado=nil
+        world.t=world.t+2
+        hero.items.item_dark_carnival_relic_solar_mirror=ability("item_dark_carnival_relic_solar_mirror")
         where=nil
         ctx.kiting=true
         assert(not f.invoker_step(hero,ctx) and not where,"unsafe Mirror swap")

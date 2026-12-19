@@ -981,6 +981,7 @@ function build.OnGameEnd()
 	B.box_tracks,B.box_layout,B.box_until,B.box_recovery=nil,nil,nil,nil
 	B._hp_affixes,B.swap_observation,B.swap_report=nil,nil,nil
 	B.sockets_full_sig,B._swap_skip_sig=nil,nil
+	B.scroll_handles,B.attached_scrolls=nil,nil
 	B.retry_socket,B.loose_idle_scan,B.socket_probe,B.socket_probed=nil,nil,nil,nil
 	B.deferred_loose, B.last_inv_sig, B.inv_sig_changed_at = {}, nil, nil
 	B.bad_affix_fails, B.perm_bad_affixes, B.need_hud_loose_click, B.hud_loose_next = {}, {}, nil, 0

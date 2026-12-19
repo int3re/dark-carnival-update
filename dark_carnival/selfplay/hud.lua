@@ -729,6 +729,22 @@ function selfplay.OnUnitAnimation(data)
 end
 
 -- Track who recently damaged us (always active for real-time aggro detection) + debug hurt ledger.
+-- Estimate the danger of a sustained stream of small hits from the same
+-- two samples as the burst check. Count universal barriers only once.
+function scope.pressure_time(hero,pressure,t)
+	if not pressure.first or t-pressure.first<0.24 or (pressure.hits or 0)<2 then return math.huge end
+	local age=math.max(0.6,math.min(1.2,t-pressure.first))
+	local damage=(pressure.now+pressure.last)/age
+	local regen=NPC.GetHealthRegen and NPC.GetHealthRegen(hero) or 0
+	if damage<=regen then return math.huge end
+	local hp=Entity.GetHealth(hero)
+	if NPC.GetBarriers then
+		local ok,b=pcall(NPC.GetBarriers,hero)
+		if ok and type(b)=="table" and type(b.all)=="table" then hp=hp+math.max(0,tonumber(b.all.current) or 0) end
+	end
+	return hp/(damage-regen)
+end
+
 function selfplay.OnEntityHurt(data)
 	fight.kunkka_damage(data)
 	if not data or not data.target or not Entity.IsEntity(data.target) or type(data.damage)~="number" or data.damage<=0 then return end
@@ -753,13 +769,19 @@ function selfplay.OnEntityHurt(data)
 				end
 				local p=run.pressure
 				if not p or t<p.start or t-p.start>=1.2 or p.room~=run.encounter then
-					p={room=run.encounter,start=t,last=0,now=0}
+					p={room=run.encounter,start=t,first=t,last=0,now=0}
 					run.pressure=p
 				elseif t-p.start>=0.60 then
 					p.last,p.now,p.start=p.now,0,p.start+0.60
+					p.hits,p.current_hits=p.current_hits or 0,0
 				end
 				p.now=p.now+amount
-				if p.now+p.last>=math.max(1,Entity.GetMaxHealth(data.target))*0.15 then p.until_t=t+0.85 end
+				p.hits,p.current_hits=(p.hits or 0)+1,(p.current_hits or 0)+1
+				local cap=math.max(1,Entity.GetMaxHealth(data.target))
+				if p.now+p.last>=cap*0.15 then p.until_t=t+0.85
+				elseif Entity.GetHealth(data.target)<cap*0.42 and scope.pressure_time(data.target,p,t)<1.65 then
+					p.until_t=math.max(p.until_t or 0,t+0.55)
+				end
 			end
 		end
 	end

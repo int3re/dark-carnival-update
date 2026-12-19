@@ -238,12 +238,14 @@ function B.scan_ally_auras(refresh)
 	local hero = Heroes.GetLocal()
 	if not refresh and c and c.hero==hero and t < c.until_t then return c.has, c.team_size end
 	local has_map, team_sz, owners = {}, 1, {}
+	local fight=use("assets.dc_fight")
 	if hero and Entity.IsEntity(hero) then
 		local my_team = Entity.GetTeamNum(hero)
 		local ok_h, all_h = pcall(Heroes.GetAll)
 		if ok_h and type(all_h) == "table" then
 			for _, h in ipairs(all_h) do
-				if h and h ~= hero and Entity.IsEntity(h) and Entity.GetTeamNum(h) == my_team and not (NPC.IsIllusion and NPC.IsIllusion(h)) then
+				if h and h ~= hero and Entity.IsEntity(h) and Entity.GetTeamNum(h) == my_team and not (NPC.IsIllusion and NPC.IsIllusion(h))
+					and not (fight and fight.is_double and fight.is_double(h)) then
 					team_sz = team_sz + 1
 					for slot = 0, 14 do
 						local it = NPC.GetItemByIndex(h, slot)

@@ -171,7 +171,7 @@ function fight.legion_rescue(hero, ctx, allow_fn)
 	local pyre=fight.has_relic(hero,"pyrebrand") and not ctx.exit_rush and not ctx.dodge_pending
 	local function consider(mate)
 		if not Entity.IsAlive(mate) or Entity.IsDormant(mate) or Entity.GetTeamNum(mate) ~= team
-			or NPC.IsIllusion(mate) or NPC.HasState(mate, Enum.ModifierState.MODIFIER_STATE_OUT_OF_GAME) then return end
+			or (NPC.IsIllusion(mate) or fight.is_double(mate)) or NPC.HasState(mate, Enum.ModifierState.MODIFIER_STATE_OUT_OF_GAME) then return end
 		local x, y = origin(mate)
 		if dist(hx, hy, x, y) > range then return end
 		local hp = Entity.GetHealth(mate) / math.max(1, Entity.GetMaxHealth(mate))

@@ -674,7 +674,11 @@ local function inv_eval_cast(hero, canon, ab, ctx, do_cast)
 			if fight.volley_target(u) and fight.expected_health(u,u.hp or Entity.GetHealth(u.npc),t,dt)>0 then
 				local vx,vy=u.vx or 0,u.vy or 0
 				local lead=dt
-				if disabled(u.npc) then
+				local controlled=disabled(u.npc) or NPC.HasModifier(u.npc,"modifier_invoker_tornado")
+					or NPC.HasModifier(u.npc,"modifier_invoker_tornado_dc")
+				local slowed=NPC.HasModifier(u.npc,"modifier_invoker_ice_wall_slow_debuff")
+					or NPC.HasModifier(u.npc,"modifier_invoker_ice_wall_slow_debuff_dc")
+				if controlled then
 					lead=0
 				elseif u.on_me and not u.ranged then
 					local dx,dy=hx-u.x,hy-u.y
@@ -684,8 +688,11 @@ local function inv_eval_cast(hero, canon, ab, ctx, do_cast)
 						lead=math.min(dt,math.max(0,distance-100)/speed)
 					end
 				end
+				-- Measured velocity already includes Ice Wall. Prefer stable
+				-- targets only as a tie-breaker, without losing a larger pack.
+				local precision=controlled and 0.06 or slowed and 0.04 or 0
 				projected[#projected+1]={x=u.x+vx*lead,y=u.y+vy*lead,vx=0,vy=0,hull=0,
-					weight=ctx.big and ((u.weight or 1)+(u.big and 3 or 0)) or (1+math.min(0.05,(u.weight or 1)*0.01))}
+					weight=precision+(ctx.big and ((u.weight or 1)+(u.big and 3 or 0)) or (1+math.min(0.05,(u.weight or 1)*0.01)))}
 			end
 		end
 		local x,y,score,hits=fight.best_circle(hx,hy,projected,ss_rad,2000,0,nil,false)

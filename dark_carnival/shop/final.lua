@@ -49,7 +49,7 @@ function F.step(t, money, key)
 		-- The change event is global and the item may have changed slots.
 		-- Confirm this exact affix on this exact item before moving on.
 		local value=ids[pending.item] and ids[pending.item][pending.socket]
-		if value == pending.id or (not value and pending.receipt==pending.id) then
+		if value == pending.id or (not value and (pending.receipt==pending.id or B.scroll_host(pending))) then
 			if not value then B.hold_socket(pending,t) end
 			B.slotted_affixes = B.slotted_affixes or {}
 			B.slotted_affixes[pending.id] = true
@@ -143,7 +143,7 @@ function F.step(t, money, key)
 		local dst=target(nil,c.name,c.id)
 		if dst and t-f.start < 12 then
 			local item=Entity.GetIndex(dst.item)
-			f.pending={id=c.id,name=c.name,empty=true,item=item,socket=dst.sock.index,dest=item..":"..dst.sock.index,slot=dst.slot..":"..dst.sock.index,at=t}
+			f.pending={id=c.id,scroll=B.scroll_handles and B.scroll_handles[c.id],host=dst.item,name=c.name,empty=true,item=item,socket=dst.sock.index,dest=item..":"..dst.sock.index,slot=dst.slot..":"..dst.sock.index,at=t}
 			f.pending.paid=c.id==f.bought
 			scope.net.send("dark_carnival_move_affix", {{"affix",c.id},{"dest_item",item},{"dest_slot",-1},{"dest_socket",dst.sock.index}})
 			Log.Write(string.format("[Build] Финал — вставляю #%d в %s, гнездо %d", c.id,Ability.GetName(dst.item),dst.sock.index))

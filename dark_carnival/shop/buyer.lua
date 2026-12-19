@@ -64,8 +64,39 @@ try {
 
 -- a bought scroll's augment is whichever index wasn't there before
 -- Stores lowercased affix name as value (truthy for all set checks) so callers don't re-scan Abilities.GetAll().
+-- A scroll in the local backpack may arrive before the global ability list.
+-- Keep the actual handles to detect recycled entity indices on later scans.
+function B.scroll_inventory()
+	local hero=Heroes.GetLocal()
+	local loose,hosts={},{}
+	if hero then
+		for slot=0,8 do
+			local it=NPC.GetItemByIndex(hero,slot)
+			if it then
+				local name=Ability.GetName(it) or ""
+				if name:find("^item_dark_carnival_affix_") then loose[Entity.GetIndex(it)]=it
+				else hosts[it]=true end
+			end
+		end
+	end
+	return loose,hosts
+end
+
+function B.scroll_host(p)
+	local id=p.affix or p.id
+	if not id or not p.scroll or not Entity.GetOwner then return end
+	local ok,host=pcall(function()
+		if not Entities.Contains(p.scroll) or Entity.GetIndex(p.scroll)~=id then return end
+		if p.name and Ability.GetName(p.scroll):lower()~=p.name then return end
+		local item=Entity.GetOwner(p.scroll)
+		if item and item==p.host and Entities.Contains(item) then return Entity.GetIndex(item) end
+	end)
+	return ok and host and host==(p.item_idx or p.item)
+end
+
 local function affix_set()
-	local set,owners={},{}
+	local set,owners,handles={},{},{}
+	local loose,hosts=B.scroll_inventory()
 	local player=Players and Players.GetLocal and Players.GetLocal()
 	local me=player and Player and Player.GetPlayerID and Player.GetPlayerID(player)
 	for _,ab in ipairs(Abilities.GetAll()) do
@@ -76,10 +107,32 @@ local function affix_set()
 				local ok,pid=pcall(Item.GetPlayerOwnerID,ab)
 				if ok and type(pid)=="number" and pid>=0 and pid<64 then owners[id]=pid==me end
 			end
-			if owners[id]~=false then set[id]=name:lower() end
+			if owners[id]~=false then set[id],handles[id]=name:lower(),ab end
 		end
 	end
-	return set,owners
+	for id,it in pairs(loose) do
+		set[id],handles[id],owners[id]=Ability.GetName(it):lower(),it,true
+	end
+	for id,it in pairs(handles) do
+		local old=B.scroll_handles and B.scroll_handles[id]
+		local attached=false
+		if Entity.GetOwner then
+			local ok,owner=pcall(Entity.GetOwner,it)
+			attached=ok and owner and hosts[owner]
+		end
+		if (old and old~=it) or (loose[id] and B.attached_scrolls and B.attached_scrolls[id]) then
+			for _,key in ipairs({"slotted_affixes","bad_affixes","bad_affix_fails","perm_bad_affixes","retry_socket","seen_affixes","deferred_loose","attached_scrolls"}) do
+				if B[key] then B[key][id]=nil end
+			end
+		end
+		if attached and not loose[id] then
+			B.slotted_affixes=B.slotted_affixes or {}
+			B.attached_scrolls=B.attached_scrolls or {}
+			B.slotted_affixes[id],B.attached_scrolls[id]=true,true
+		end
+	end
+	B.scroll_handles=handles
+	return set,owners,loose
 end
 
 local function reward_source(nm)
@@ -2888,9 +2941,17 @@ local function matches_skill(ability,name)
 		and key:sub(1,#want+1)==want.."_"
 end
 
-function B.scroll_receipt(before,cur,aug)
+function B.scroll_receipt(before,cur,aug,local_items)
 	local want=aug and aug.ability
 	local found
+	for idx in pairs(local_items or {}) do
+		local name=cur[idx]
+		if name and not before[idx] and not B.block_auto_affix(name) and (not want or want=="" or matches_skill(want,name)) then
+			if found then return nil end
+			found=idx
+		end
+	end
+	if found then return found end
 	for idx,name in pairs(cur) do
 		if not before[idx] and not B.block_auto_affix(name) and (not want or want=="" or matches_skill(want,name)) then
 			if found then return nil end
@@ -3096,7 +3157,7 @@ local function socket_step()
 		local lib=B.AUG or use("assets.dc_augments")
 		local _,slotted,_,ids=lib.read_affix_manager(B.game_mode())
 		local actual=ids[p.item] and ids[p.item][p.socket]
-		if actual==p.id or (not actual and p.receipt==p.id) then
+		if actual==p.id or (not actual and (p.receipt==p.id or B.scroll_host(p))) then
 			if not actual then B.hold_socket(p,t) end
 			B.slotted_affixes=B.slotted_affixes or {}
 			B.slotted_affixes[p.id]=true
@@ -3135,8 +3196,8 @@ local function socket_step()
 	end
 	if t < (job.next or 0) then return end
 	job.next = t + 0.3
-	local cur_aff = affix_set()
-	local new=B.scroll_receipt(job.before,cur_aff,job.aug)
+	local cur_aff,_,loose = affix_set()
+	local new=B.scroll_receipt(job.before,cur_aff,job.aug,loose)
 	if not new then return end
 	if job.final and buyer.final and shop_open() then
 		buyer.final.bought, buyer.final.start = new, t
@@ -3152,7 +3213,7 @@ local function socket_step()
 	local aug_lib = B.AUG or use("assets.dc_augments")
 	B.AUG = aug_lib
 	local by_item, slotted, sock_counts,ids = aug_lib.read_affix_manager(B.game_mode())
-	if slotted[new] then buyer.socket=nil;return end
+	if slotted[new] or (B.slotted_affixes and B.slotted_affixes[new]) then buyer.socket=nil;return end
 	local grid=read_grid(true)
 	local view=aug_lib.charge_grid(hero,sock_counts,by_item,ids,grid)
 	if #view.cells==0 then job.why="no socket grid";return end
@@ -3192,7 +3253,7 @@ local function socket_step()
 		return
 	end
 	B.sockets_full_sig = nil
-	job.pending={id=new,item=Entity.GetIndex(best.item),socket=best.sock.index,sent=t,name=cur_aff[new],empty=best.sock.empty}
+	job.pending={id=new,scroll=B.scroll_handles[new],host=best.item,item=Entity.GetIndex(best.item),socket=best.sock.index,sent=t,name=cur_aff[new],empty=best.sock.empty}
 	net.send("dark_carnival_move_affix", {{"affix", new}, {"dest_item", Entity.GetIndex(best.item)},
 		{"dest_slot", -1}, {"dest_socket", best.sock.index}})
 	Log.Write(string.format("[Build] Вставляю примочку %d (%s) в %s (сокет %d | %s)",
@@ -3259,7 +3320,13 @@ function B.check_loose_move(t,cur,slotted,ids)
 	if not pm then return false end
 	local id=pm.affix
 	local actual=ids[pm.item_idx] and ids[pm.item_idx][pm.sock_idx]
-	local exact=id and (actual==id or slotted[id] or (not actual and pm.receipt==id))
+	if id and pm.scroll and B.scroll_handles and B.scroll_handles[id] and B.scroll_handles[id]~=pm.scroll then
+		B.trace_socket("recycled-id",id,pm.item_idx)
+		B.pending_loose_move=nil
+		return true
+	end
+	local landed=id and (actual==id or (not actual and (pm.receipt==id or B.scroll_host(pm))))
+	local exact=id and (landed or slotted[id])
 	local elapsed=t-pm.sent_at
 	if not exact and elapsed<0.45 then return true end
 	local changed=not exact and (not id or not actual) and B.socket_progress(pm,actual,cur)
@@ -3283,7 +3350,7 @@ function B.check_loose_move(t,cur,slotted,ids)
 		B._emp_sock_sig,B._npc_board_c,B._run_vec_c=nil,nil,nil
 		B.socket_changed_at,B.sockets_full_sig=t,nil
 		if confirmed then
-			Log.Write("[Build] "..((actual==confirmed or pm.receipt==confirmed) and "Подтверждена авто-вставка #" or "Уже в другом гнезде #")..confirmed)
+			Log.Write("[Build] "..((actual==confirmed or landed) and "Подтверждена авто-вставка #" or "Уже в другом гнезде #")..confirmed)
 		else
 			Log.Write("[Build] Гнездо заполнено через HUD, ожидаю ID для "..pm.name)
 		end
@@ -3374,7 +3441,6 @@ function B.try_auto_socket_loose(sync_only)
 	if not B.seen_affixes then
 		-- Do NOT silently swallow starting augments that already exist on match start!
 		-- Keep seen_affixes populated AND queue any unslotted starting affixes belonging to our hero.
-		-- (Note: Entity.GetOwner is always nil on item_dark_carnival_affix_* entities in Dark Carnival.)
 		B.seen_affixes = {}
 		B.loose_queue = {}
 		B.shop_new_affixes = {}
@@ -3505,7 +3571,7 @@ function B.try_auto_socket_loose(sync_only)
 			end
 			return
 		end
-		local move={affix=id,name=cur[id] or ability,empty=true,item_idx=dest,slot=adv.target.cell.slot,
+		local move={affix=id,scroll=B.scroll_handles[id],host=item,name=cur[id] or ability,empty=true,item_idx=dest,slot=adv.target.cell.slot,
 			sock_idx=sock.index,queued=true,sent_at=t}
 		local clicked=false
 		if sock.panel then
@@ -3534,7 +3600,7 @@ function B.try_auto_socket_loose(sync_only)
 
 	-- Grid is currently CLOSED: send direct Valve net-event "dark_carnival_move_affix"
 	-- {affix=<idx>, dest_item=<item_idx>, dest_slot=-1, dest_socket=<sock_idx>} (verified via dc_action_dumper).
-	-- IMPORTANT (verified in dump): Entity.GetOwner(affix) is ALWAYS nil in Dark Carnival!
+	-- Owner can be absent. Only a matching local item handle is evidence.
 	-- We identify our own hero's augments via prefix "item_dark_carnival_affix_<hero_key>_" (coop enforces unique heroes),
 	-- exclude teammates' hero prefixes, track confirmed slotted affixes + filled socket counts, and verify each move
 	-- from the observed destination. Global notifications alone are not acknowledgements.
@@ -3884,6 +3950,7 @@ function B.try_auto_socket_loose(sync_only)
 		B.trace_socket("send",target_aff.idx,short_nm.." "..Ability.GetName(chosen.item)..":"..sock_idx.." via="..source)
 		B.pending_loose_move = {
 			affix = target_aff.idx, name=target_aff.name, empty=not guessed_sock,
+			scroll=B.scroll_handles[target_aff.idx],host=chosen.item,
 			item_idx = Entity.GetIndex(chosen.item),
 			slot = chosen.slot,
 			sock_idx = sock_idx,

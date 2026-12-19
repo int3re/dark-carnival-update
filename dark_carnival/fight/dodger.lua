@@ -1159,6 +1159,39 @@ function D.ball_angles(add,hx,hy,hull,h)
 	end
 end
 
+-- A second row of saws may cross the centre of an otherwise safe gap.
+-- Intersect its finite tracks with the first gap, accounting for angle and
+-- individual radii. These are candidates only: normal walk/arrival checks apply.
+function D.crossing_gaps(add,lanes,hx,hy,t,ux,uy,mid,hull)
+	if #lanes<4 or math.abs(mid)>480 then return end
+	local x,y=hx-uy*mid,hy+ux*mid
+	local cuts={}
+	for _,h in ipairs(lanes) do
+		local den=ux*h.uy-uy*h.ux
+		if math.abs(den)>0.42 and h.spd>0 and not h.predicted then
+			local dx,dy=h.x-x,h.y-y
+			local step=(dx*h.uy-dy*h.ux)/den
+			local along=(dx*uy-dy*ux)/den
+			local eta=h.t0-t+along/h.spd
+			if math.abs(step)<960 and along>=0 and along<=(h.dist or 0) and eta>=-0.1 and eta<WHEEL_HORIZON then
+				local extent=((h.w or h.r or 70)+hull)/math.abs(den)
+				cuts[#cuts+1]={lo=step-extent,hi=step+extent,h=h}
+			end
+		end
+	end
+	if #cuts<2 then return end
+	table.sort(cuts,function(a,b) return a.lo<b.lo end)
+	local prev=cuts[1]
+	for i=2,#cuts do
+		local c=cuts[i]
+		if c.lo-prev.hi>=8 and math.abs(prev.h.ux*c.h.ux+prev.h.uy*c.h.uy)>0.995 then
+			local step=(prev.hi+c.lo)*0.5
+			if step*step+mid*mid<=480*480 then add(x+step*ux,y+step*uy,650) end
+		end
+		if c.hi>prev.hi then prev=c end
+	end
+end
+
 local function build_candidates(hx, hy, hull, q, ctx, spot_sz, t, tether_anchor, lanes, ms)
 	local cands = {}
 	local n = 0
@@ -1377,6 +1410,7 @@ local function build_candidates(hx, hy, hull, q, ctx, spot_sz, t, tether_anchor,
 				local mid = (offsets[i]+offsets[i-1])/2
 				if math.abs(mid)<=540 and offsets[i]-offsets[i-1]>=2*(half_w-HAZ.WHEEL_PAD) then
 					add(hx+px*mid,hy+py*mid,480)
+					D.crossing_gaps(add,lanes,hx,hy,t,ux,uy,mid,hull)
 				end
 			end
 			-- When many lanes converge directly on the hero, keep the exact
@@ -3859,6 +3893,20 @@ function D.light_entry(hero,p,sz,def,filter_fn)
 	return best,reason
 end
 
+-- A fast hero can pass a short destination between two samples.
+-- Retire only a sent step, never a parallel pass outside the hero hull.
+function D.step_finished(c,x,y,hero,t,hull,stage)
+	if not c.obs_t then return false end
+	if t<c.obs_t or t-c.obs_t>0.60 or hero~=c.hero or stage~=c.stage then return true end
+	local dx,dy=x-c.obs_x,y-c.obs_y
+	local ax,ay=c.x-c.obs_x,c.y-c.obs_y
+	local length=dx*dx+dy*dy
+	local along=ax*dx+ay*dy
+	c.obs_x,c.obs_y,c.obs_t=x,y,t
+	return c.sent and not c.continuation and length>1 and along>0 and along<=length
+		and (ax*dy-ay*dx)^2<=length*math.min(24,hull)^2
+end
+
 function D.tick(hero, ctx)
 	D.cyclone_attempted=nil
 	enemy_snapshot=nil
@@ -3893,6 +3941,9 @@ function D.tick(hero, ctx)
 	if not (ok_p and hpos) then return false end
 	local hx, hy, hz_z = hpos.x, hpos.y, hpos.z or 0
 	local def = hero_defenses(hero)
+	if D.commit and D.step_finished(D.commit,hx,hy,hero,def.gt,def.hull,ctx and ctx.encounter or shared.run_stage) then
+		D.commit,last_move_x,last_move_y=nil,nil,nil
+	end
 	def.manual_roshan=D.manual_roshan(ctx,hx,hy,def.gt)
 	if D.yield_manual(hero,ctx,def) then use("assets.dc_grapple").cancel();return false end
 	if use("assets.dc_grapple").busy(hero,def.gt) then
@@ -4619,6 +4670,7 @@ function D.tick(hero, ctx)
 			local prev = D.commit
 			local stationary = prev and prev.sent and prev.start_x and (hx-prev.start_x)^2 + (hy-prev.start_y)^2 < 4^2
 			D.commit = {
+				obs_x=hx,obs_y=hy,obs_t=def.gt,hero=hero,stage=ctx and ctx.encounter or shared.run_stage,
 				sent = stationary and prev.sent, retried = stationary and prev.retried,
 				start_x = stationary and prev.start_x or hx, start_y = stationary and prev.start_y or hy,
 				x = best_pt.x, y = best_pt.y, z = best_pt.z,

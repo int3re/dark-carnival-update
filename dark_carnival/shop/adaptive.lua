@@ -541,6 +541,53 @@ function B.adapt_route(c,st,boss)
 	end
 end
 
+-- Tie-break already eligible offers. Never grant a new purchase permission
+-- or count a consumed component as a lost utility item after an upgrade.
+local utility={
+	item_pipe="magic",item_crimson_guard="physical",
+	item_mekansm="heal",item_guardian_greaves="heal",
+	item_cyclone="escape",item_wind_waker="escape",item_force_staff="escape",item_hurricane_pike="escape",
+	item_meteor_hammer="area",item_starforge="area",item_shivas_guard="area",item_maelstrom="area",item_mjollnir="area"
+}
+function B.coverage_gain(o,st,c,removed)
+	if o.is_curse or o.aug_fit=="curse" or o.unknown_craft or o.is_ach_relic_part then return 0 end
+	local bonus=0
+	local held=c.prof and c.prof.bias and c.prof.bias.held
+	local function linked(a)
+		if not held or not a or a.fit=="bad" or (a.rarity or 0)<0 then return false end
+		local key=B.augment_relic(a.ability or a.name)
+		return key and held[key]
+	end
+	if linked(o.aug) then bonus=0.06
+	else
+		for _,a in ipairs(o.augments or {}) do if linked(a) then bonus=0.06;break end end
+	end
+	local role=utility[o.item]
+	if not role and #removed==0 then return bonus end
+	local count={}
+	for _,e in ipairs(st.equipped or {}) do
+		local kind=utility[e.name]
+		if kind then count[kind]=(count[kind] or 0)+1 end
+	end
+	local support=c.role=="support" or c.role=="shield"
+	local function needed(kind)
+		if kind=="magic" then return support and c.spells end
+		if kind=="physical" then return support and c.packs and not c.spells end
+		if kind=="heal" then return support end
+		if kind=="escape" then return c.boss or c.hurt end
+		if kind=="area" then return c.packs and not c.boss end
+	end
+	if role and not count[role] and needed(role) then bonus=bonus+0.05 end
+	for _,id in ipairs(removed) do
+		local kind=utility[id]
+		if kind and kind~=role and count[kind] then
+			count[kind]=count[kind]-1
+			if count[kind]==0 and needed(kind) then bonus=bonus-0.08 end
+		end
+	end
+	return clamp(bonus,-0.10,0.10)
+end
+
 function B.adaptive_gain(o,value,rep,st,c)
 	local id=o.item
 	if not c or not c.metrics or not id or not items[id] or value<=0 or o.defer
@@ -565,6 +612,7 @@ function B.adaptive_gain(o,value,rep,st,c)
 	local dps=(after[group]-before[group])/math.max(50,before[group])
 	local ehp=(after.ehp-before.ehp)/math.max(500,before.ehp)
 	local bonus=clamp(dps*0.17+ehp*(c.hurt and 0.33 or 0.14)+(after.heal-before.heal)/900,-0.09,0.14)
+	bonus=bonus+B.coverage_gain(o,st,c,removed)
 	if c.dry and after.mana>before.mana then bonus=bonus+0.04 end
 	bonus=bonus+clamp((after.reach_seconds or 0)*0.024,-0.09,0.12)
 	if after.enrage then bonus=bonus+clamp((after.enrage-before.enrage)/40,-0.08,0.10) end

@@ -172,7 +172,7 @@ function hb.best_ally(hero, rng, mode, units)
 	local best, best_v = nil, -99999
 	for i = 1, #all_h do
 		local a = all_h[i]
-		if a ~= hero and Entity.IsAlive(a) and not Entity.IsDormant(a) and not NPC.IsIllusion(a)
+		if a ~= hero and Entity.IsAlive(a) and not Entity.IsDormant(a) and not (NPC.IsIllusion(a) or fight.is_double(a))
 			and Entity.GetTeamNum(a) == team and not NPC.HasState(a, Enum.ModifierState.MODIFIER_STATE_OUT_OF_GAME) then
 			local ax, ay = origin(a)
 			local d = dist(hx, hy, ax, ay)

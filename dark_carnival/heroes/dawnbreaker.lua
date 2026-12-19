@@ -15,7 +15,7 @@ function fight.solar_guardian(hero,ab,ctx,rescue)
 	local best,rank
 	local pulsar=fight.has_relic(hero,"pulsar_explosion")
 	local function consider(ally)
-		if not ally or ally==hero or not Entity.IsAlive(ally) or Entity.IsDormant(ally) or NPC.IsIllusion(ally)
+		if not ally or ally==hero or not Entity.IsAlive(ally) or Entity.IsDormant(ally) or (NPC.IsIllusion(ally) or fight.is_double(ally))
 			or Entity.GetTeamNum(ally)~=Entity.GetTeamNum(hero)
 			or NPC.HasState(ally,Enum.ModifierState.MODIFIER_STATE_OUT_OF_GAME) then return end
 		local ax,ay=origin(ally)
@@ -102,7 +102,7 @@ local function pulse_zone(hero,ctx,ch,sg)
 		end
 	end
 	local function heal(a)
-		if not Entity.IsAlive(a) or Entity.IsDormant(a) or not Entity.IsSameTeam(hero,a) or NPC.IsIllusion(a)
+		if not Entity.IsAlive(a) or Entity.IsDormant(a) or not Entity.IsSameTeam(hero,a) or (NPC.IsIllusion(a) or fight.is_double(a))
 			or NPC.HasState(a,Enum.ModifierState.MODIFIER_STATE_OUT_OF_GAME) then return end
 		local hp=Entity.GetHealth(a)/math.max(1,Entity.GetMaxHealth(a))
 		if hp>0.76 then return end

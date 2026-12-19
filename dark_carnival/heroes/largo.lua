@@ -1,6 +1,6 @@
 return function(scope)
 local has, B_TOGGLE, mark, sent = scope.has, scope.B_TOGGLE, scope.mark, scope.sent
-local fight, optional, origin, SILENCED = scope.fight, scope.optional, scope.origin, scope.SILENCED
+local fight, origin, SILENCED = scope.fight, scope.origin, scope.SILENCED
 local HEXED, dist, B_NO_TARGET, B_POINT = scope.HEXED, scope.dist, scope.B_NO_TARGET, scope.B_POINT
 local B_UNIT, ready, TEAM_ENEMY_BIT, cast_route_ok = scope.B_UNIT, scope.ready, scope.TEAM_ENEMY_BIT, scope.cast_route_ok
 local cast_point, special, RADIUS_KEYS = scope.cast_point, scope.special, scope.RADIUS_KEYS
@@ -353,9 +353,7 @@ local function support(hero,elixir,t,refresh)
 	sample(hero,true)
 	for _,u in ipairs(fight.heroes()) do
 		if u~=hero and Entity.IsAlive(u) and not Entity.IsDormant(u) and Entity.IsSameTeam(hero,u) and not NPC.IsIllusion(u) then
-			local ok,double=false,false
-			if optional.isDouble then ok,double=pcall(optional.isDouble,u) end
-			if not (ok and double) then sample(u,false) end
+			if not fight.is_double(u) then sample(u,false) end
 		end
 	end
 	-- Fundamental Threads links automatically. Infer one partner and retain it

@@ -11,6 +11,18 @@ function fight.spell_setting(name)
     return "spell:"..name,1
 end
 
+-- Tempest Double is a hero to the engine even on clients where it is
+-- not tagged as an illusion. Do not spend saves or count team gear on it.
+function fight.is_double(unit)
+	local fn=scope.optional and scope.optional.isDouble
+	if fn then
+		local ok,yes=pcall(fn,unit)
+		if ok and yes then return true end
+	end
+	return NPC.HasModifier(unit,"modifier_arc_warden_tempest_double")
+		or NPC.HasModifier(unit,"modifier_arc_warden_tempest_double_dc")
+end
+
 function fight.has_relic(hero,key)
 	local stem="dark_carnival_relic_"..key
 	return NPC.HasModifier(hero,"modifier_item_"..stem) or NPC.HasModifier(hero,"modifier_"..stem)

@@ -1,5 +1,5 @@
 return function(scope)
-local hb, dist, origin = scope.hb, scope.dist, scope.origin
+local hb, dist, origin, fight = scope.hb, scope.dist, scope.origin, scope.fight
 
 -- Unit handles are not carried across matches or kept for dead teammates.
 function hb.observe_team(hero,t,key)
@@ -49,7 +49,7 @@ function hb.support_rows(hero,ctx)
 	local rows={}
 	for _,a in pairs(hb.observe_team(hero,t,"support_samples")) do
 		local u=a.unit
-		if Entity.IsEntity(u) and Entity.IsAlive(u) and not Entity.IsDormant(u) and not NPC.IsIllusion(u)
+		if Entity.IsEntity(u) and Entity.IsAlive(u) and not Entity.IsDormant(u) and not NPC.IsIllusion(u) and not fight.is_double(u)
 			and Entity.GetTeamNum(u)==Entity.GetTeamNum(hero)
 			and not NPC.HasState(u,Enum.ModifierState.MODIFIER_STATE_OUT_OF_GAME) then
 			local x,y=origin(u)

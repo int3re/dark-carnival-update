@@ -18,7 +18,7 @@ function fight.cm_mana(hero, ctx, allow_fn)
 	local hx, hy = origin(hero)
 	local team, best, score = Entity.GetTeamNum(hero), nil, -1
 	local function consider(u)
-		if not Entity.IsAlive(u) or Entity.IsDormant(u) or Entity.GetTeamNum(u) ~= team or NPC.IsIllusion(u)
+		if not Entity.IsAlive(u) or Entity.IsDormant(u) or Entity.GetTeamNum(u) ~= team or (NPC.IsIllusion(u) or fight.is_double(u))
 			or NPC.HasState(u, Enum.ModifierState.MODIFIER_STATE_OUT_OF_GAME) then return end
 		local x,y = origin(u)
 		if dist(hx,hy,x,y) > range then return end
