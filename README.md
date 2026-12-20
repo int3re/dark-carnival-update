@@ -1,7 +1,7 @@
-![Curtain Call — Балаган безумия в Dota 2](docs/assets/curtain-call.webp)
+![Балаган Безумия · Dota 2](docs/assets/curtain-call.webp)
 
 <p align="center">
-  <strong>Curtain Call</strong> · «Балаган безумия» в Dota 2 · Lua-скрипт для Umbrella<br>
+  <strong>Балаган Безумия · Dota 2</strong> · Curtain Call для Umbrella<br>
   31 герой · Автоигра и ручное комбо · Адаптивная закупка · Сувениры и реликвии
 </p>
 
@@ -27,7 +27,7 @@
 
 1. Скачайте `Dark-Carnival-<версия>.zip` из [последнего релиза](https://github.com/int3re/dark-carnival-update/releases/latest) и распакуйте архив.
 2. Из папки `scripts` в архиве скопируйте **файл `dark_carnival.lua` и всю папку `dark_carnival/`** в `scripts` вашей установки Umbrella. При ручном обновлении замените оба элемента.
-3. В главном меню игры выполните **Reload ScriptSystem**. Откройте **Miscellaneous → Other → Dark Carnival**. В игре сохранено название события.
+3. В главном меню игры выполните **Reload ScriptSystem**. Откройте **Miscellaneous → Other → Dark Carnival**. Так называется раздел скрипта в меню Umbrella.
 
 <details>
 <summary><strong>Как проверить установку и обновления</strong></summary>
@@ -55,6 +55,8 @@ scripts/
 ## Лавка и сборки
 
 В **Лавка → План сборки** выберите режим закупки. **Адаптивная мета** учитывает сборки Battlepass.ru, сувениры и примочки героя. Для собственного плана выберите **Пользовательская** и задайте до шести целей.
+
+Для обновлений включите **Адаптивная сборка** и **Мета Battlepass.ru**. Скрипт проверяет базу при запуске в матче, затем раз в час. Дату загруженных данных можно посмотреть в подсказке строки **Battlepass**. [Состояние обновления](https://github.com/int3re/dark-carnival-update/actions/workflows/battlepass.yml) · [Как обновляется база](docs/PROJECT.md#сборки-battlepass)
 
 Например, для Trident бот может купить Yasha раньше Kaya, если она первой появилась в лавке. На решение влияют цена, доступные карточки и уже собранные части. В **Лавка → Решения в лавке** видно, за что бот готов заплатить и на что копит.
 
@@ -102,6 +104,6 @@ scripts/
 
 [Журнал изменений](docs/Dark%20Carnival.md#журнал-изменений) · [Карта модулей](docs/Dark%20Carnival.md#карта-модулей) · [Сборка и тесты](docs/PROJECT.md) · [Релизы](https://github.com/int3re/dark-carnival-update/releases)
 
-Разработка — [int3re](https://github.com/int3re). В основе проекта лежит [Dark Carnival](https://github.com/vovchikscripts/dark-carnival-update). [История и благодарности](docs/PROJECT.md#история-и-благодарности)
+Разработка — [int3re](https://github.com/int3re). [Страница режима в Dota 2](https://www.dota2.com/cosmicchaos?l=russian) · [История и благодарности](docs/PROJECT.md#история-и-благодарности)
 
 [![Проверка сборки](https://github.com/int3re/dark-carnival-update/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/int3re/dark-carnival-update/actions/workflows/ci.yml)
