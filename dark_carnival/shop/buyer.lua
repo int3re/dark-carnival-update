@@ -285,8 +285,11 @@ function B.part_priority(part)
 end
 
 -- Non-recipe parts first (great augment -> discounted -> most expensive); recipe strictly last & never while disabled
-function B.next_unowned_part(offer, skip_idx, max_price)
+function B.next_unowned_part(offer, skip_idx, max_price, ctx)
 	if B.purchase_block(offer.item) then return nil end
+	ctx=ctx or shop.strategy
+	local plan=ctx and ctx.six
+	local opening=plan and plan.flexible and plan.meta[offer.item] and plan.open
 	local best, best_sc
 	local any_non_recipe = false
 	local bought_at = (buyer and buyer.bought_at) or nil
@@ -299,6 +302,7 @@ function B.next_unowned_part(offer, skip_idx, max_price)
 				local p = part.price or 0
 				if can_buy and part.index ~= skip_idx and not part.disabled and (not max_price or (p > 0 and p <= max_price)) then
 					local sc = B.part_priority(part)
+					if opening and opening[part.item] then sc=sc+500-75*opening[part.item] end
 					if not best or sc > best_sc then best, best_sc = part, sc end
 				end
 			end
@@ -1730,8 +1734,12 @@ end
 local function already_owned(o)
 	return covered(o) or (B.count_owned(o.item)>0 and not B.needs_copy(shop.strategy,o.item,shop.counts))
 end
-function B.can_reserve_part(o,offers,final_s)
-	if covered(o) or not B.plan_allows(shop.strategy,o) or B.oracle_skip(o) or B.route_blocked(shop.strategy,o,shop.counts,true) then return false end
+function B.can_reserve_part(o,offers,final_s,ctx,counts)
+	-- Planning runs before publish_shop. The previous scan may have
+	-- different purchases, a different branch or even a different hero.
+	ctx,counts=ctx or shop.strategy,counts or shop.counts
+	if B.plan_covered(ctx,o,counts) or B.sword_covered(o.item,counts) or not B.plan_allows(ctx,o)
+		or B.oracle_skip(o,ctx,counts) or B.route_blocked(ctx,o,counts,true) then return false end
 	if o.item=="item_dc_trident" and hero_key()=="oracle" and not B.keep_pin(o)
 		and not (B.wanted(o.item) or B.target_relic(o.item)) then return false end
 	if o.pinned or final_s or not ui.auto_pin:Get() then return true end

@@ -507,7 +507,7 @@ end
 local function accept(data,slot)
 	local routes,stamp=B.decode_meta(data)
 	if not routes then return false end
-	if stamp<=feed.stamp then return true end
+	if stamp<B.embedded_stamp or stamp<=feed.stamp then return true end
 	if not slot then
 		local i=3-feed.slot
 		if i==3 then i=1 end
@@ -522,7 +522,7 @@ local function accept(data,slot)
 end
 function B.meta_status()
 	local s=feed.stamp
-	if s=="" then return tr("встроенная 17.12.2026","bundled 17 Dec 2026") end
+	if s=="" then return tr("встроенная 20.12.2026","bundled 20 Dec 2026") end
 	return s:sub(7,8).."."..s:sub(5,6).."."..s:sub(1,4).." "..s:sub(9,10)..":"..s:sub(11,12).." UTC"
 end
 function B.poll_meta(now)

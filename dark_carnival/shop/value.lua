@@ -854,7 +854,10 @@ end
 
 function B.build_mult(name, v, counts, free_slots, surv_owned, prof, fallback_cost, is_upgrade, consumed_max_c, base_worth)
 	if not name or (B.is_banned_item and B.is_banned_item(name, v) or B.NEVER_BUY[name]) then return 0, "banned", false end
-	if prof and not prof.attacker and (name == "item_mask_of_madness" or name == "item_morbid_mask") then
+	local plan=prof and prof.meta_plan
+	local grade=plan and plan.meta[name]
+	local standalone_mask=grade==2 and name=="item_mask_of_madness"
+	if prof and not prof.attacker and not standalone_mask and (name == "item_mask_of_madness" or name == "item_morbid_mask") then
 		return 0, "banned_caster", false end
 	if B.same_count(counts, name) > 0 then return 0.25, "copy", false end
 	-- Moon Shard is strictly a 7th-slot consumable luxury in late game (6/6 maxed & rich), NEVER a 1st..5th slot rush!
@@ -920,7 +923,7 @@ function B.build_mult(name, v, counts, free_slots, surv_owned, prof, fallback_co
 	-- Reject dead-end boot-only siblings that belong to a DIFFERENT boot branch or conflicting Phase sub-branch!
 	local boot_branch = B.owned_boot_branch(counts)
 	local phase_sub = B.phase_sub_branch(counts)
-	if B.is_wrong_boot_sibling(name, boot_branch, counts) then
+	if B.is_wrong_boot_sibling(name, boot_branch, counts) and not (standalone_mask and boot_branch~="phase") then
 		return 0.30, "wrong_boot_part", false
 	end
 	if d and d.boots and best_boot_c <= 550 and c >= 900 and counts then
@@ -1239,7 +1242,7 @@ function B.build_mult(name, v, counts, free_slots, surv_owned, prof, fallback_co
 	-- Crimson Guard, Vanguard, Force Staff, Buckler, Headdress, Atos, Guardian Greaves, etc.)
 	-- unless explicitly core in this hero's dc-build-brain build_path (>=30% winners) or a direct
 	-- component of a NON-support target item (e.g. Drum -> Boots of Bearing on casters).
-	if B.SUPPORT_AURA[name] then
+	if B.SUPPORT_AURA[name] and not grade then
 		local in_replay_core = v and v.path and B.path_step(v, name) ~= nil
 		local is_part_of_core = parent ~= nil and pdepth == 1 and (
 			(v and v.path and B.path_step(v, parent) ~= nil)
@@ -1269,6 +1272,15 @@ function B.build_mult(name, v, counts, free_slots, surv_owned, prof, fallback_co
 			mult,tag=0.90,"late_fill"
 		end
 	end
+	-- A complete recipe step can be absent from the replay's list of final items.
+	-- Keep the role/price heuristics for loose items and for crowded inventories.
+	if grade and not dup_fin and not raw_comp and mult>0 and not tag:find("trap")
+		and (grade==2 or ((free_slots or 0)>=2 and plan.visits>0 and plan.required[name])) then
+		local floor=grade==2 and 1.08 or 0.96
+		if mult<floor then
+			mult,tag=floor,grade==2 and "meta" or "meta_part"
+		end
+	end
 	-- Team aura deduplication (penalize ally duplicates) & Diff 3+ missing team aura boost (+0.40)
 	if B.team_aura_adjust then
 		mult, tag, is_core = B.team_aura_adjust(name, mult, tag, is_core, parent, prof, counts)
@@ -1296,7 +1308,7 @@ function B.build_mult(name, v, counts, free_slots, surv_owned, prof, fallback_co
 	-- actual build target, never a duplicate, bad component or recorded trap.
 	local bias=prof and prof.bias
 	local rank=bias and bias.meta_index and bias.meta_index[name]
-	if rank and not dup_fin and not raw_comp and mult>0 and not tag:find("trap")
+	if rank and not dup_fin and not raw_comp and mult>0 and not tag:find("trap") and not tag:find("ally_dup")
 		and not tag:find("supp") and not tag:find("wrong_boot") and not B.route_reject(name,bias)
 		and (mult>=0.85 or tag=="offmeta_end" or tag=="offmeta" or tag=="neutral" or (rank<=3 and mult>=0.50)) then
 		mult=math.max(mult,1+(0.42-0.055*rank)*bias.confidence)

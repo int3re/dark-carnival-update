@@ -268,7 +268,7 @@ function B.saving_value(o,c,cash)
 		if visits>math.min(3,13-c.round) then return nil end
 		if visits>1 and not o.is_upgrade and (c.boss or c.hurt or c.round<=3)
 			and not B.trident_part(c,o) and not B.wind_step(c,o) then
-			local part=o.parts and B.next_unowned_part(o,nil,cash)
+			local part=o.parts and B.next_unowned_part(o,nil,cash,c)
 			if not part or not c.preferred[part.item] then return nil end
 		end
 	end
@@ -324,6 +324,7 @@ function B.prepare_route(c,st,options)
 		B.history_for(c,st)
 		B.adapt_route(c,st,B.boss_hint(c))
 		c.six=B.plan_six(c,st,options)
+		prof.meta_plan=c.six and c.six.flexible and c.six or nil
 		if c.six then
 			if c.six.flexible then
 				c.targets,c.preferred={},{}
@@ -413,8 +414,8 @@ function B.prepare_route(c,st,options)
 	end
 end
 
-local function can_drain(c)
-	if not c.attack or c.spike or c.gem or (c.share and c.share<0.24) or (c.uptime and c.uptime<0.20) then return false end
+local function can_drain(c,physical)
+	if not (c.attack or physical) or c.spike or c.gem or (c.share and c.share<0.24) or (c.uptime and c.uptime<0.20) then return false end
 	if c.role=="frontline" and (c.share or 0)<0.50 and not ((c.uptime or 0)>=0.45 and c.vector.phys>c.vector.tank) then return false end
 	return not c.aps or c.aps==0 or c.aps>=0.65
 end
@@ -431,7 +432,8 @@ end
 -- Buying the standalone Yasha can immediately consume Sange. A complete
 -- Trident card is a separate purchase and is evaluated on its own merits.
 local oracle_attack=item_set("yasha sange_and_yasha yasha_and_kaya maelstrom mjollnir lesser_crit greater_crit desolator monkey_king_bar butterfly echo_sabre harpoon")
-function B.oracle_skip(o)
+function B.oracle_skip(o,c,counts)
+	if o.item=="item_yasha" and B.trident_part(c,o,counts)=="finish" then return false end
 	return oracle_attack[o.item] and hero_key()=="oracle" and not o.is_ach_relic and not o.is_ach_relic_part
 		and not B.keep_pin(o) and not B.wanted(o.item) and not B.target_relic(o.item)
 end
@@ -440,7 +442,7 @@ function B.strategy_gain(o,base,st,c)
 	local id=o.item
 	local block=B.purchase_block(id)
 	if block then return -9999,block end
-	if B.oracle_skip(o) then return -9999,"oracle_attack" end
+	if B.oracle_skip(o,c,st.counts) then return -9999,"oracle_attack" end
 	if B.route_blocked(c,o,st.counts,o.kind=="part") then return -9999,"hero_route" end
 	-- Never reserve an unfinished mask at the expense of an urgent purchase.
 	if id=="item_mask_of_madness" or id=="item_dc_mask_of_madness" then
@@ -479,17 +481,20 @@ function B.strategy_gain(o,base,st,c)
 	local before=c.round<10 and typical and typical-c.round>=3
 	local catch_up=fresh and not early and not damage and c.attack and pve_items.physical[id]
 		and not B.is_semi_component(id) and price<=(st.money or 0)
+	-- Spell affixes can change the inferred role after physical cores are equipped.
+	local physical=c.attack or (id=="item_satanic" and c.six and c.six.flexible
+		and c.six.meta[id]==2 and cores>0 and damage and (speed or c.dmg>=145))
 	if (id=="item_satanic" or id=="item_lifesteal") and not upgrade then
-		if not can_drain(c) then return -9999,"sustain" end
+		if not can_drain(c,physical) then return -9999,"sustain" end
 		if drain and not c.hurt and not o.is_upgrade then return -9999,"covered" end
 	end
 	local reason
 	if c.phase~="final" and not upgrade then
 		if id=="item_satanic" then
 			local hits=c.uptime==nil or c.uptime>=0.20
-			local ready=c.attack and hits and (damage or c.dmg>=145) and (speed or c.aps>=1.35)
+			local ready=physical and hits and (damage or c.dmg>=145) and (speed or c.aps>=1.35)
 			local exceptional=ready and (c.hurt or standout) and (cores>0 or c.dmg*c.aps>=240)
-			if not exceptional and (not c.attack or not hits or early or cores==0 or (c.round<7 and not ready)) then
+			if not exceptional and (not physical or not hits or early or cores==0 or (c.round<7 and not ready)) then
 				reason="sustain"
 			end
 		elseif (early or fresh) and (pve_items.late[id] or (before and cost>=4000)) and not fit and not emergency
@@ -627,12 +632,19 @@ end
 local function route_value(o,st,c,raw)
 	local b=c.prof and c.prof.bias
 	local id,price=o.item,o.cost or 0
-	local wind=o.kind=="offer" and B.wind_step(c,o,st.counts)
-	if not (b and b.meta and id and (wind or (o.parts and not o.kind)) and price>0 and price<=(st.money or 0))
+	local plan=c.six and c.six.flexible and c.six
+	local grade=plan and plan.meta[id]
+	local offer=o.kind=="offer" and (grade or B.wind_step(c,o,st.counts))
+	if not (b and b.meta and id and (offer or (o.parts and not o.kind)) and price>0 and price<=(st.money or 0))
 		or raw<=-5000 or (st.free or 0)<1 or B.same_count(st.counts,id)>0 or B.is_banned_item(id,c.view)
-		or B.has_finished_parent_of(id,st.counts) or (o.tag or ""):find("trap") then return end
+		or B.has_finished_parent_of(id,st.counts) or (o.tag or ""):find("trap")
+		or (o.tag or ""):find("ally_") then return end
 	local rank=b.meta_index[id]
 	local slot=c.six and c.six.by[id]
+	if grade==1 and plan.open[id] and plan.required[id] and st.free>=3 and B.is_raw_component(id)
+		and (o.mult or 0)>0 and o.aug_fit~="curse" and price<=B.item_cost(id,price)*1.12 then
+		return price+150,"opening"
+	end
 	if slot and not slot.done and o.aug_fit~="curse" and (o.mult or 0)>=0.65 then
 		return math.min(price,B.item_cost(id,price))*(slot==c.six.next and 1.32 or 1.12),slot.reason
 	end
@@ -658,6 +670,13 @@ local function route_value(o,st,c,raw)
 	if id=="item_cyclone" and price<=3000 and o.aug_fit~="curse"
 		and (c.round>=10 or (b.hero=="ursa" and has_bonus(o,"ursa_enrage") and st.money-price>=2000)) then
 		return price+550,"dodge"
+	end
+	-- A complete intermediate often has poor standalone stats. Count the
+	-- investment only while an unfinished recipe and a spare slot exist.
+	if grade==1 and plan.required[id] and plan.visits>0 and st.free>=2
+		and (o.mult or 0)>=0.85 and not B.is_raw_component(id) and o.aug_fit~="curse"
+		and not c.spike and price<=B.item_cost(id,price)*1.12 then
+		return math.min(price,B.item_cost(id,price))*1.12,"meta_part"
 	end
 end
 

@@ -85,8 +85,25 @@ local function link(out,prefix,kind)
 end
 -- Match the public route to the current run. The first entry is the site's
 -- default. A single generic drop should not overwhelm a signature souvenir.
-local function matches(id,prefix)
+-- Catalog prefixes are stable. Some event items use a different
+-- spelling, a song's display name, or a shared Kez stance upgrade.
+local route_aliases={
+	hoodwink_bushwhack={"hoodwink_bushwack"},
+	largo_healing_song={"largo_island_elixir","largo_song_3","largo_song_island_elixir"},
+	largo_fight_song={"largo_bullbelly_blitz","largo_song_1","largo_song_bullbelly_blitz"},
+	kez_falcon_rush={"kez_echo_slash_falcon_rush"},
+	kez_talon_toss={"kez_grappling_claw_talon_toss"},
+}
+local function starts(id,prefix)
 	return id==prefix or id:sub(1,#prefix+1)==prefix.."_"
+end
+local function matches(id,prefix)
+	if starts(id,prefix) then return true end
+	local aliases=route_aliases[prefix]
+	if aliases then
+		for _,alias in ipairs(aliases) do if starts(id,alias) then return true end end
+	end
+	return false
 end
 function B.pick_meta(hero,vector,previous)
 	local routes=B.meta_routes[hero]
@@ -101,13 +118,19 @@ function B.pick_meta(hero,vector,previous)
 		end
 		local aff=0
 		for _,id in ipairs(vector.affixes or {}) do
-			if matches(id:lower():gsub("^item_dark_carnival_affix_",""),r.prefix) then aff=aff+1 end
+			local key=id:lower():gsub("^item_dark_carnival_affix_","")
+			-- Each Largo song has a single dedicated affix without a stat suffix.
+			if matches(key,r.prefix) then
+				local song=key=="largo_healing_song" or key=="largo_fight_song"
+				aff=aff+(song and 1.5 or 1)
+			end
 		end
 		for _,ab in ipairs(vector.learned or {}) do
 			if matches(ab.name,r.prefix) then votes=votes+math.min(ab.level or 0,4)*0.07 end
 		end
 		local value=prior+votes+math.min(aff,4)*1.12
-		if previous and previous.route==r and previous.invested>0 then
+		local last=previous and previous.route
+		if last and last.prefix==r.prefix and last.skill==r.skill and previous.invested>0 then
 			-- A weak new signal should not strand a partly completed build.
 			value=value+math.min(1.05,previous.invested/5000)
 		end
@@ -229,6 +252,11 @@ function B.route_reject(id,bias)
 	if not bias or not id or not B.hero_routes[bias.hero] then return false end
 	local h=bias.hero
 	if h~="troll_warlord" and ((melee[h] and ranged_only[id]) or (not melee[h] and melee_only[id])) then return true end
+	-- A role is a fallback. An explicit Battlepass target can be hybrid.
+	if bias.meta and (bias.meta.boot==id or (bias.meta_index and bias.meta_index[id])) then
+		local mode=B.build_mode()
+		if mode=="adaptive" or mode=="strict" then return false end
+	end
 	if bias.caster and attack_only[id] then return true end
 	if h=="axe" and (id=="item_greater_crit" or id=="item_lesser_crit" or id=="item_maelstrom" or id=="item_mjollnir") then return true end
 	if B.hero_routes[h].weight>=0.76 and spells_only[id] then return true end
@@ -322,7 +350,7 @@ local function spell_model(h,c)
 					row.scale=clamp(special(ab,"acorn_shot_damage_pct")/100,0,2)
 				end
 				model.spells[name]=row
-				if name==route.prefix then model.main=name end
+				if matches(name,route.prefix) then model.main=name end
 			end
 		end
 	end

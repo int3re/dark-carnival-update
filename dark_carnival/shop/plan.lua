@@ -623,7 +623,7 @@ function B.plan_shop(options, money, state, prof, job)
 	for _, o in ipairs(options) do
 		local mask=active_slots_free>0 and o.kind==nil and (o.cost or 0)>money and B.late_mask(ctx,o,money,state.counts)
 		if allow_synth_parts and (mask or not o.defer) and o.kind == nil and B.allow_partial_aura(o,money) and o.parts and o.slot ~= nil
-			and (o.cost or 0) > money and (mask or B.partial_useful(ctx,o,money,final_s)) and B.can_reserve_part(o,options,final_s) then
+			and (o.cost or 0) > money and (mask or B.partial_useful(ctx,o,money,final_s)) and B.can_reserve_part(o,options,final_s,ctx,state.counts) then
 			local _, owned_real_sy = B.card_part_counts(o)
 			-- At 6/6 items, NEVER start nibbling a brand-new unowned sibling item (e.g. 200g Fluffy Hat for 2200g Force Staff
 			-- when only 699g left) — reserve that gold for direct boot/item upgrades, Shard, and empty sockets!
@@ -642,7 +642,7 @@ function B.plan_shop(options, money, state, prof, job)
 				or (final_s and (o.mult or 0) >= 0.78 and (o.gain or 0) > 0)
 			)
 			if want then
-				local part = mask or (B.next_unowned_part and B.next_unowned_part(o, nil, money))
+				local part = mask or (B.next_unowned_part and B.next_unowned_part(o, nil, money, ctx))
 				local is_tiny_new = (owned_real_sy == 0) and (not o.is_boots_upgrade) and not (o.is_ach_relic or o.is_ach_relic_part)
 					and part and B.is_raw_component(part.item) and (part.price or 0) < 900
 					and (cur_cap_sy >= cap_sy - 1 or money < (o.cost or 0) * 0.36)
@@ -661,6 +661,11 @@ function B.plan_shop(options, money, state, prof, job)
 					local pin = part.item or ("row:" .. tostring(part.index))
 					local ptag = string.format("шаг->%s:%s",
 						tostring(o.item):gsub("^item_", ""), tostring(pin):gsub("^item_", ""))
+					local plan=ctx and ctx.six
+					if plan and plan.flexible and plan.open[part.item] and plan.meta[o.item]
+						and o.aug_fit~="curse" and (part.price or 0)<=B.item_cost(part.item,0)*1.12 then
+						pw=math.max(pw,part.price+150)
+					end
 					if mask then pw=math.max(pw,part.price+450) end
 					local popt = { kind = "part", item = o.item, slot = o.slot, parts = mask and {part} or o.parts,
 						cost = part.price, tag = ptag, mult = o.mult, is_core = o.is_core,

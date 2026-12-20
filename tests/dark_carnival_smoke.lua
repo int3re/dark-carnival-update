@@ -3377,6 +3377,9 @@ local function shopChecks3898()
         B.room,B.route,B._run_vec_c=nil,nil,nil
     end
     reset()
+    local snapshot=os.getenv("DC_META_TEST")
+    dofile("tests/battlepass_shop.lua")(s,B,hero,sh,reset,ability,snapshot and read_text(snapshot))
+    if snapshot then return end
     do -- Opt-in shop rules. Test both switches without changing the saved build.
         local ui,shop,aug=s.ui,s.shop,s.use("assets.dc_augments")
         assert(not ui.kunkka_sabre:Get() and not ui.free_search:Get())
@@ -3536,7 +3539,7 @@ local function shopChecks3898()
             for hero,routes in pairs(original) do
                 for index,r in ipairs(routes) do
                     if hero~=omit then
-                        rows[#rows+1]=table.concat({hero,index,r.prefix,r.n+10,r.delta or "_",r.boot and r.boot:sub(6) or "_",
+                        rows[#rows+1]=table.concat({hero,r.wire_index or index,r.prefix,r.n+10,r.delta or "_",r.boot and r.boot:sub(6) or "_",
                             names(r.items),names(r.opening),table.concat(r.relics," ")},"|")
                     end
                 end
@@ -3546,7 +3549,10 @@ local function shopChecks3898()
             for i=1,#data do a=(a+data:byte(i))%65521;b=(b+a)%65521 end
             return "DCMETA2|"..stamp.."|"..(b*65536+a).."\n"..data
         end
-        local valid=fixture("20261218040000")
+        local valid=fixture("20261221040000")
+        assert(B.decode_meta(valid))
+        local cache=Engine.GetCheatDirectory():gsub("[\\/]$","").."\\assets\\data\\dc_meta_v2_1.txt"
+        disk[cache]=fixture("20261218040000")
         assert(not B.decode_meta(fixture("20261218040000","axe")))
         assert(not B.decode_meta(valid:sub(1,-8)))
         s.ui.meta:Set(false)
@@ -3555,15 +3561,15 @@ local function shopChecks3898()
         s.ui.meta:Set(true)
         B.poll_meta(10)
         B.poll_meta(11)
-        assert(#calls==1)
+        assert(#calls==1 and B.meta_routes==original,"older cache replaced the bundled build")
         calls[1]({code=200,response=valid})
         assert(B.meta_routes==original)
         B.poll_meta(12)
         local loaded=B.meta_routes
         assert(loaded~=original,"full build feed was not loaded")
-        assert(loaded.axe[1].n==original.axe[1].n+10 and next(disk),"cache missing")
+        assert(loaded.axe[1].n==original.axe[1].n+10 and disk[cache]==valid,"cache missing")
         B.poll_meta(3613)
-        calls[2]({code=200,response=fixture("20261218020000")})
+        calls[2]({code=200,response=fixture("20261221020000")})
         B.poll_meta(3615)
         assert(B.meta_routes==loaded)
         B.poll_meta(7300)
@@ -3571,7 +3577,7 @@ local function shopChecks3898()
         B.poll_meta(7310)
         B.poll_meta(8000)
         B.poll_meta(8030)
-        calls[4]({code=200,response=fixture("20261218100000")})
+        calls[4]({code=200,response=fixture("20261221100000")})
         B.poll_meta(8040)
         assert(B.meta_routes==loaded and #calls==4)
         HTTP.Request,io.open=get,open
@@ -4115,7 +4121,7 @@ local function shopChecks3898()
         c.hurt=true
         B.prepare_route(c,st)
         assert(c.targets.item_bfury and c.targets.item_echo_sabre and c.targets.item_greater_crit)
-        assert(prof.bias.meta_index.item_watchers_gaze==6 and prof.bias.meta_index.item_ultimate_scepter==5)
+        assert(prof.bias.meta_index.item_watchers_gaze==5 and prof.bias.meta_index.item_ultimate_scepter==6)
         local function card(slot,id,cost,prices,bonus,curse)
             local o={item=id,price=cost,slot=slot,parts={},augments={}}
             for i,part in ipairs(s.ITEM_DATA[id].parts) do
@@ -24839,6 +24845,12 @@ local function startup_probe()
     package.path = original
     assert(not succeeded and restored and observed == original:gsub("^;+", ""):gsub(";+$", ""):gsub(";;+", ";"))
 
+end
+if os.getenv("DC_META_TEST") then
+    shopChecks3898()
+    collect_errors("Battlepass")
+    assert(#errors==0,table.concat(errors,"\n"))
+    return
 end
 startup_probe()
 

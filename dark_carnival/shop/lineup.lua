@@ -344,6 +344,12 @@ function B.plan_covered(c,o,counts)
 	counts=counts or p.counts
 	local n=B.same_count(counts,id)
 	if n>0 then return not B.needs_copy(c,id,counts) end
+	-- The simulation can buy two cards before the next scan. Once one
+	-- Vambrace pair starts, do not pay for a different pair in the same visit.
+	if B.repeat_craft[id] and p.meta[id]==1 and p.required.item_dc_vambrace then
+		local row=B.recipe_parts("item_dc_vambrace",counts,id)
+		if not B.same_item(row[1],id) or B.same_count(counts,"item_dc_vambrace")>0 then return true end
+	end
 	if B.same_count(p.required,id)>0 then return false end
 	for key,num in pairs(counts) do
 		if num>0 and B.is_part_of(id,key) then return true end
@@ -530,6 +536,8 @@ function B.plan_gain(o,value,rep,st,c)
 		o.plan_reason=row.reason
 	elseif B.meta_grade(c,o)==2 then mult=1.48;o.plan_reason="meta"
 	elseif p.open[id] then mult=1.2;o.plan_reason="opening"
+	elseif p.flexible and p.meta[id]==1 and not B.is_raw_component(id) then
+		mult=1.08;o.plan_reason="meta_part"
 	elseif not o.is_upgrade and not o.pinned and not o.signature_aug and not B.wanted(id) and not c.spike
 		and not c.hurt and o.strategy~="dodge" and not c.dry and p.visits>0 and B.is_cap_item(id) then
 		mult=p.alternatives[id] and 0.91 or 0.72

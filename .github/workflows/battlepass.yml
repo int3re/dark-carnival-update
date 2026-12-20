@@ -65,6 +65,8 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends lua5.4
           lua5.4 tests/battlepass.lua "$RUNNER_TEMP/candidate/routes-full.txt" "$RUNNER_TEMP/candidate/routes.txt"
+      - name: Simulate strict and adaptive purchases for every hero
+        run: DC_META_TEST="$RUNNER_TEMP/candidate/routes-full.txt" lua5.4 tests/dark_carnival_smoke.lua
       - name: Update the data branch only if rankings changed
         shell: bash
         run: |
