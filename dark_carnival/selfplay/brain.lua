@@ -2377,6 +2377,32 @@ function ext.resume_after_dodge(t)
 	shared.goal,shared.dodge_until=nil,t
 end
 
+function ext.void_phase_tick(hero,t)
+	local p=fight.void_phase
+	if not p then return end
+	if hero~=p.hero or t<p.cast or t>p.cast+p.phase+0.55 or not run.on or not ui.fight:Get()
+		or not Entity.IsAlive(hero) or run.in_airlock or run.minigame or run.survive_boss
+		or shared.dc_dodger_pending or spot.active or shared.dc_spotlight_active or run.backstage_since
+		or wants("DefeatBoss") or (spot.boss and Entity.IsEntity(spot.boss) and Entity.IsAlive(spot.boss))
+		or combo_held() or t<(run.manual_until or 0) or shared.player_driving(hero,t)
+		or t<(run.external_until or 0) then fight.void_phase=nil;return end
+	if not (NPC.HasModifier(hero,"modifier_void_spirit_dissimilate_phase")
+		or NPC.HasModifier(hero,"modifier_void_spirit_dissimilate_phase_dc")) then
+		if p.start or t-p.cast>0.55 then fight.void_phase=nil end
+		return
+	end
+	p.start=p.start or t
+	local x,y=fight.void_pick(p,t,function(x,y,z)
+		return plates.grid_ok(x,y,z) and not plates.tree_blocked_pt(x,y,60)
+			and spot.point_hazard(x,y,t)<0.25 and (not shared.danger_at or (shared.danger_at(x,y) or 0)<=0)
+			and clear_line(Vector(p.x,p.y,z),Vector(x,y,z))
+	end)
+	if x and hp_frac(hero)>=0.72 then
+		order(ORDER.DOTA_UNIT_ORDER_MOVE_TO_POSITION,nil,Vector(x,y,p.z))
+	end
+	return true
+end
+
 -- Only the active egg disables movement. Possessing the passive or
 -- breaking the egg early must not impose a six-second timer on the hero.
 function ext.supernova_wait(hero,t)
@@ -2543,6 +2569,7 @@ local function selfplay_on_update_body()
 		run._was_dc_dodge = false
 	end
 	if not ui.enable:Get() then
+		fight.void_phase=nil
 		scope.interact.cancel()
 		run._ui_en = false
 		run.on, run.armed = false, false
@@ -2565,6 +2592,7 @@ local function selfplay_on_update_body()
 		end
 	end
 	if not run.on or not in_mode() then
+		fight.void_phase=nil
 		scope.interact.cancel()
 		if run._dodger and run._dodger.running then run._dodger.reset() end
 		set_task("off",not run.on and "pause_key" or "outside_camp")
@@ -2576,6 +2604,7 @@ local function selfplay_on_update_body()
 	local t = now()
 	if fight.meteor_watch then fight.observe_meteor(hero,t,think_log) end
 	if (run.manual_until and t<run.manual_until) or shared.player_driving(hero,t) then
+		fight.void_phase=nil
 		if run._dodger and run._dodger.running then run._dodger.reset();run._was_dc_dodge=false end
 		scope.interact.cancel()
 		use("assets.dc_grapple").cancel()
@@ -2652,7 +2681,7 @@ local function selfplay_on_update_body()
 		run.minigame = not run.in_airlock and ui.sideshows:Get()
 			and ((run.encounter or ""):find("^bonus_") ~= nil or side.detect_kind(hero) ~= nil)
 	end
-	if ext.supernova_wait(hero,t) then
+	if (fight.void_phase and ext.void_phase_tick(hero,t)) or ext.supernova_wait(hero,t) then
         if polled then run.next_think=t+0.15 end
         return
     end

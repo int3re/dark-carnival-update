@@ -822,6 +822,21 @@ function B.release_shop()
 	B.clear_panel_cache()
 end
 
+-- Inventory events can arrive in batches. The callback never walks the HUD.
+function build.OnUnitInventoryUpdated(unit)
+	if not unit or unit~=Heroes.GetLocal() then return end
+	if buyer.sale and buyer.sale.hero==unit then buyer.sale.changed=true end
+	B._run_vec_c,B.loadout_cache,B._emp_sock_sig,B._emp_sock_val=nil,nil,nil,nil
+	B._craft_scan_sig,B._synth_craft_sig,B._synth_craft_list=nil,nil,nil
+	if scope.dialog and scope.dialog.npc==scope.SHOPKEEPER and not B.inventory_due then
+		B.inventory_due=math.max(os.clock()+0.12,B.inventory_resume or 0)
+	end
+end
+
+function build.OnGameRulesStateChange()
+	B._gs_next,B._gs_val,B._in_mode_t,B.inventory_due,B.inventory_resume=nil,nil,nil,nil,nil
+end
+
 function build.OnUpdate()
 	B.update_swap_ui(in_mode() and Heroes.GetLocal() or nil)
 	if B.box_eul_hero then B.check_box_hold(in_mode() and Heroes.GetLocal() or nil,GameRules.GetGameTime()) end
@@ -850,6 +865,16 @@ function build.OnUpdate()
 	-- more work only when there is time, preserving small slices at normal FPS.
 	shop.frame_dt=(delta>0 and delta<=3.0) and delta or 0
 	local hero=Heroes.GetLocal()
+	if B.inventory_due and t_upd>=B.inventory_due then
+		B.inventory_due=nil
+		-- Give a multi-frame HUD scan time to finish even during a stream of updates.
+		B.inventory_resume=t_upd+1.0
+		shop.next,shop.batch,shop.plan_tick=0,nil,nil
+	end
+	if buyer.sale and B.settle_sale(t_upd) and scope.dialog and scope.dialog.npc==scope.SHOPKEEPER then
+		B.shop_heartbeat(t_upd)
+		return
+	end
 	if not scope.dialog and not shop.batch and not buyer.active and not buyer.socket and not buyer.tool_job
 		and not B.pending_loose_move and t_upd>=(B.meta_poll_at or 0) then
 		B.meta_poll_at=t_upd+2
@@ -927,6 +952,7 @@ function build.OnUpdate()
 			buyer.pending_tool,buyer.pending_tool_aff,buyer.last_kind,buyer.expect_cost,buyer.shop_sig=nil,nil,nil,nil,nil
 			buyer.missing_balance_since=nil
 			buyer.swaps, buyer.next_swap_t = 0, 0
+			buyer.sale,buyer.sale_blocked=nil,nil
 			B.reroll_visit(B.current_round(),Heroes.GetLocal(),GameRules.GetGameTime())
 			buyer.reroll_wait,buyer.reroll_blocked,buyer.rechecked=nil,false,nil
 			buyer.pin_tries, buyer.pin_next, buyer.last_mode, buyer.part_pin = {}, 0, nil, nil
@@ -985,6 +1011,7 @@ function build.OnGameEnd()
 	buyer.life_job,buyer.life_blocked=nil,nil
 	shop.visit, shop.plan_visit, shop.plan_tick, shop.next, buyer.visit = nil, nil, nil, 0, nil
 	B._gs_val, B._gs_next = nil, nil
+	buyer.sale,buyer.sale_blocked,B.inventory_due,B.inventory_resume=nil,nil,nil,nil
 	scope.sizes, scope.sizes_n = {}, 0
 	B.room,B.sample_at,shop.strategy,B._gm_scan,B._npc_board_c=nil,nil,nil,nil,nil
 	B.departure,B.income,B.route,B.branch=nil,nil,nil,nil

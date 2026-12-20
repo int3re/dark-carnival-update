@@ -769,6 +769,29 @@ function E.shock_ring(active,ring,t)
 	return true
 end
 
+-- When a ball cuts across a burning trail, test both tangents to the
+-- nearest patch. These are candidates only, still subject to full path checks.
+function E.fire_tangents(list,hx,hy,hull,t,add)
+	local x,y,r,d2
+	for _,h in ipairs(list) do
+		if h.burn and h.sh=="zone" and h.r and h.x and h.y and (not h.t_exp or t<h.t_exp) then
+			local dx,dy=h.x-hx,h.y-hy
+			local d=dx*dx+dy*dy
+			local pad=h.r+hull+16
+			if d>pad*pad and d<pad*pad+560*560 and (not d2 or d<d2) then
+				x,y,r,d2=dx,dy,pad,d
+			end
+		end
+	end
+	if not d2 then return end
+	local a=math.sqrt(d2-r*r)
+	local reach=math.min(590,math.max(310,a+85))
+	for side=-1,1,2 do
+		local ux,uy=(x*a-y*r*side)/d2,(y*a+x*r*side)/d2
+		add(hx+reach*ux,hy+reach*uy,430)
+	end
+end
+
 function E.field_edges(list,hx,hy,hull,t,cosines,sines,add,ms)
 	local nearby,shock={},false
 	for i=1,#list do

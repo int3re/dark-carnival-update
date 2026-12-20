@@ -588,16 +588,30 @@ local function inv_eval_cast(hero, canon, ab, ctx, do_cast)
 		local ok_r, cr = false, 0
 		if ab then ok_r, cr = pcall(Ability.GetCastRange, ab) end
 		local range = math.max((ok_r and cr) or 950, 950) + bonus
-		local x, y, score, hits = fight.best_circle(hx, hy, units, 600, range, 1.35, ctx.focus)
+		local radius=ab and scope.special(ab,{"area_of_effect"}) or 0
+		if radius<=0 then radius=675 end
+		-- EMP damages manaless waves too. Compare actual coverage against the
+		-- focus-biased circle before giving up a multi-target opportunity.
+		local targets,focus={},nil
+		for _,u in ipairs(units) do
+			if u.visible~=false and not (u.immune or u.decoy or u.attack_only or u.prio_destroy) and (u.hp or 1)>0 then
+				targets[#targets+1]=u
+				if u==ctx.focus then focus=u end
+			end
+		end
+		local x,y,score,hits=fight.best_circle(hx,hy,targets,radius,range-20,1.2,focus)
+		if hits>0 and hits<#targets and #targets>=3 then
+			local ax,ay,sc,n=fight.best_circle(hx,hy,targets,radius,range-20,1.2,focus,true)
+			if n>hits then x,y,score,hits=ax,ay,sc,n end
+		end
 		if not x or hits <= 0 then return false, 0 end
 		local post_torn = invoker_mem.tornado_at and t>=invoker_mem.tornado_at and t-invoker_mem.tornado_at<=2.2
 		if not post_torn and hits<2 and score<2.2 and not ctx.big then
 			-- Single-target EMP is a mana recovery option only against a mana carrier.
 			if (ctx.mana or 1)>0.72 then return false,0 end
 			local drain=false
-			for _,u in ipairs(units) do
-				if u.npc and not u.immune and not u.decoy and not u.attack_only and u.visible~=false
-					and dist(x,y,u.x+(u.vx or 0)*1.2,u.y+(u.vy or 0)*1.2)<=600
+			for _,u in ipairs(targets) do
+				if u.npc and dist(x,y,u.x+(u.vx or 0)*1.2,u.y+(u.vy or 0)*1.2)<=radius
 					and (NPC.GetMana(u.npc) or 0)>0 then drain=true; break end
 			end
 			if not drain then return false,0 end

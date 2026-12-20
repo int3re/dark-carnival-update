@@ -2251,7 +2251,46 @@ local function route_replaceable(name,slot,cost,filled,card,offers,targets)
 	return (name=="item_yasha" and (hero_key()=="oracle" or B.route_skip({item=name}))) or B.EARLY_JUNK[name] or (B.is_raw_component(name) and cost<=1600)
 end
 
+-- A successful order is only a request. Count a replacement after two
+-- separate inventory reads including the backpack, stash and neutral slot.
+local function sold(job)
+	if not Entity.IsEntity(job.hero) or not Entity.IsAlive(job.hero) then return false end
+	for slot=0,16 do
+		local item=NPC.GetItemByIndex(job.hero,slot)
+		if item and (item==job.item or Entity.GetIndex(item)==job.idx) then return false end
+	end
+	return true
+end
+
+function B.settle_sale(t)
+	local job=buyer.sale
+	if not job then return false end
+	local valid=Heroes.GetLocal()==job.hero and buyer.visit==job.visit and t>=job.sent
+	if valid and t<job.poll then return true end
+	local confirmed=false
+	if valid then
+		job.poll=t+0.10
+		local ok,gone=pcall(sold,job)
+		if not ok or not gone then job.absent=nil
+		elseif not job.absent then job.absent=t
+		else confirmed=(job.changed or t-job.sent>=0.35) and t-job.absent>=0.09 end
+		if not confirmed and t-job.sent<1.6 then return true end
+	end
+	buyer.sale,buyer.plan_logged=nil,false
+	shop.batch,shop.plan_tick,shop.next=nil,nil,0
+	if confirmed then
+		buyer.swaps=(buyer.swaps or 0)+1
+		buyer.next_swap_t=t+3
+		buyer.skip[job.card]=nil
+	else
+		buyer.sale_blocked=true
+		Log.Write("[Build] Продажа не подтверждена. Замены приостановлены до следующего посещения лавки.")
+	end
+	return false
+end
+
 function B.try_swap_weak_slot(money, final_s, t)
+	if buyer.sale or buyer.sale_blocked then return false end
 	if not ui.sell_weak:Get() then return false end
 	if buyer.tool_job or buyer.socket then return false end
 	local relic_mode_on = ACH and ACH.relic_mode and ACH.relic_mode()
@@ -2458,17 +2497,19 @@ function B.try_swap_weak_slot(money, final_s, t)
 	end
 	local sell_ord = Enum.UnitOrder and Enum.UnitOrder.DOTA_UNIT_ORDER_SELL_ITEM or 17
 	local issuer = Enum.PlayerOrderIssuer and Enum.PlayerOrderIssuer.DOTA_ORDER_ISSUER_PASSED_UNIT_ONLY or 3
+	local idx=Entity.GetIndex(victim)
+	if not idx or idx<=0 then return false end
+	buyer.sale={hero=hero,item=victim,idx=idx,visit=buyer.visit,sent=t,poll=t+0.10,
+		card=(best_card.item or "?")..":"..tostring(best_card.slot or 0)}
 	local ok_sell,sent = pcall(Player.PrepareUnitOrders, player, sell_ord, nil, Vector(0, 0, 0), victim, issuer, hero, false, false, false, true, "dc_build")
 	if ok_sell and sent~=false then
-		buyer.swaps = (buyer.swaps or 0) + 1
-		buyer.next_swap_t = t + 3.0
-		buyer.skip[(best_card.item or "?") .. ":" .. tostring(best_card.slot or 0)] = nil
-		buyer.plan_logged = false
 		Log.Write(string.format("[Build] Замена слабого слота: продаём %s (%dg) ради %s (%dg, gold=%d)",
 			(victim_nm or "?"):gsub("^item_", ""), math.floor(victim_c),
 			best_card.item:gsub("^item_", ""), math.floor(new_c), math.floor(money)))
 		return true
 	end
+	buyer.sale=nil
+	buyer.sale_blocked=true
 	return false
 end
 

@@ -12,6 +12,30 @@ function B.clear_panel_cache()
 	B._craft_scan_sig, B._synth_craft_sig, B._synth_craft_list = nil, nil, nil
 	B._emp_sock_sig, B._emp_sock_val = nil, nil
 end
+-- Optional framework lookup for a stale hidden copy after a HUD rebuild.
+-- Accept only an exact match in the active custom HUD, never a menu lookalike.
+local function recover_custom(hud,id)
+	local api=type(XHelpers)=="table" and XHelpers.XPanorama
+	if type(api)~="table" or type(api.GetPanelsByPath)~="function" then return end
+	local path="DotaHud/CustomUIRoot"..(id=="CustomUIRoot" and "" or "/"..id)
+	local candidates=api:GetPanelsByPath(path,false)
+	if type(candidates)~="table" then return end
+	for _,p in pairs(candidates) do
+		if B._pvalid(p) and B._pvis(p) and p:GetID()==id then
+			local node,custom=p,false
+			for i=1,18 do
+				if node==hud then
+					if custom then return p end
+					break
+				end
+				if not node or not B._pvalid(node) or not B._pvis(node) then break end
+				if node:GetID()=="CustomUIRoot" then custom=true end
+				node=node:GetParent()
+			end
+		end
+	end
+end
+
 local function find(id, prefer_custom)
 	local panel = scope.cached[id]
 	local t_now = os.clock()
@@ -47,6 +71,14 @@ local function find(id, prefer_custom)
 	if not found then
 		local ok_f, hf = pcall(B._pfind, hud, id)
 		if ok_f and hf then found = hf end
+	end
+	if prefer_custom and type(XHelpers)=="table" then
+		local ok,visible
+		if found then ok,visible=pcall(B._pvis,found) end
+		if not (ok and visible) then
+			local recovered,p=pcall(recover_custom,hud,id)
+			if recovered and p then found=p end
+		end
 	end
 	-- Back off missing panels aggressively (1.5s) so absent HUD nodes never hammer DotaHud:FindChildTraverse 4x/sec!
 	local retry = found and 0.40 or ((B._shop_vis_v and (id == "ShopFrame" or id == "BasicItemsContainer")) and 0.45 or 1.50)

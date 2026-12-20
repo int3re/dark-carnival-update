@@ -1325,8 +1325,34 @@ local function register_linear(id, data, p, start, t, vx, vy, spd, traveled, nam
 	}
 end
 
+-- Some callback variants omit one vector. Only complete a matching live
+-- handle, never mutate shared event data or override a supplied vector.
+local function complete_linear(data)
+	local mgr=LinearProjectilesManager
+	if type(mgr)~="table" or type(mgr.get_by_handle)~="function" then return end
+	local obj=mgr:get_by_handle(data.handle)
+	if type(obj)~="table" or (obj.handle and obj.handle~=data.handle)
+		or (obj.source and data.source and obj.source~=data.source) then return end
+	local p,v=data.origin or obj.origin,data.velocity or obj.velocity
+	local function valid(a)
+		return a and type(a.x)=="number" and type(a.y)=="number"
+			and math.abs(a.x)<100000 and math.abs(a.y)<100000
+	end
+	if not valid(p) or not valid(v) then return end
+	local result={}
+	for k,value in pairs(data) do result[k]=value end
+	result.origin,result.velocity=p,v
+	return result
+end
+
 function H.on_linear_create(data)
-	if not (data and data.origin and data.velocity) or shared.in_airlock then return end
+	if not data or shared.in_airlock then return end
+	if not (data.origin and data.velocity) then
+		if not data.handle then return end
+		local ok,full=pcall(complete_linear,data)
+		if not ok or not full then return end
+		data=full
+	end
 	local vx,vy = data.velocity.x or 0, data.velocity.y or 0
 	local spd = math.sqrt(vx*vx+vy*vy)
 	if spd < 25 then return end

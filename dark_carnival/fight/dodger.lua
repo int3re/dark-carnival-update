@@ -238,7 +238,8 @@ function D.lethal_impact(unit,diff)
 			if post>=threshold+single then return dt end
 			-- Sum only launched shots from different known casters. Spend
 			-- each damage-type barrier and the universal pool once.
-			if h.layer=="lin" and h.source_idx and not (sources and sources[h.source_idx]) then
+			local shot=h.layer=="lin" or (h.layer=="trk" and h.target_ent==unit)
+			if shot and h.source_idx and not (sources and sources[h.source_idx]) then
 				sources=sources or {}
 				sources[h.source_idx]=true
 				-- A barrier expiring between impacts loses its unused part.
@@ -1222,6 +1223,9 @@ local function build_candidates(hx, hy, hull, q, ctx, spot_sz, t, tether_anchor,
 		D.volley_edges(add,hx,hy,hull,pri,ctx)
 	end
 	D.ball_angles(add,hx,hy,hull,pri)
+	if pri and (pri.bounce or pri.burn) then
+		HAZ.escape.fire_tangents(HAZ.active_list(),hx,hy,hull,t,add)
+	end
 	if pri and pri.time_field then HAZ.escape.time_edges(pri,hx,hy,hull,add) end
 	if pri and (pri.swipe_reach or pri.trample or (pri.pulverize and pri.precaution) or ((pri.spire or pri.frost_aura) and pri.vx and pri.vy)) then HAZ.escape.candidates(pri,hx,hy,hull,add) end
 	if pri and (pri.burn or pri.whip or pri.gaoler or (q.escape and q.escape.gaoler) or (pri.bounce and pri.landing)) then

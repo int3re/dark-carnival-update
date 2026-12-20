@@ -43,7 +43,7 @@ local function oracle_support(hero,ctx,allow_fn)
 		local promised=hb.promised(u)
 		local score=1-a.hp+math.min(0.18,a.drop*0.65)+math.min(3,a.near)*0.035
 		local recent=pending and pending.unit==u
-		if heal and a.d<=er and (covered or promised) and (a.hp<0.83 or promised or a.drop>0.04) then
+		if heal and a.d<=er and (covered or promised) and fight.can_heal(u) and (a.hp<0.83 or promised or a.drop>0.04) then
 			-- Flint already adds Flames to W. Save the direct cast if this is enough.
 			if not (flint and recent and a.hp>0.54 and not promised and a.drop<0.04) then
 				local sc=score+(promised and 0.8 or 0)+(a.hp<0.27 and 0.45 or 0)
@@ -52,7 +52,8 @@ local function oracle_support(hero,ctx,allow_fn)
 		elseif protect and not covered and not recent and not promised and a.d<=wr then
 			local n=reflect and hb.enemies_in(units,a.x,a.y,900) or 0
 			local pressure=a.near>0 or a.drop>=0.02
-			local injured=a.hp<0.74 and (pressure or (heal and a.d<=er and NPC.GetMana(hero)>=(Ability.GetManaCost(fe) or 0)+(Ability.GetManaCost(pf) or 0)) or flint)
+			local pair=heal and a.d<=er and NPC.GetMana(hero)>=(Ability.GetManaCost(fe) or 0)+(Ability.GetManaCost(pf) or 0)
+			local injured=a.hp<0.74 and (pressure or ((pair or flint) and fight.can_heal(u)))
 			if injured or (reflect and pressure and (n>=3 or ctx.big)) then
 				local sc=score+math.min(n,5)*0.042+(a.hp<0.38 and 0.7 or 0)
 				if not need or sc>need then shield,need=u,sc end
@@ -75,12 +76,12 @@ local function healing_rain(hero,ctx,hx,hy,rng,radius)
 	local reach=math.max(0,radius-75)
 	local best,x,y
 	for _,a in ipairs(rows) do
-		if a.hp<0.55 and a.d<=rng+reach then
+		if a.hp<0.55 and a.d<=rng+reach and fight.can_heal(a.unit) then
 			local f=math.min(1,rng/math.max(1,a.d))
 			local px,py=hx+(a.x-hx)*f,hy+(a.y-hy)*f
 			local score=1-a.hp
 			for _,b in ipairs(rows) do
-				if b.hp<0.88 and (b.x-px)^2+(b.y-py)^2<=reach^2 then
+				if b.hp<0.88 and (b.x-px)^2+(b.y-py)^2<=reach^2 and fight.can_heal(b.unit) then
 					score=score+1-b.hp+((b.drop or 0)>0 and 0.25 or 0)
 				end
 			end

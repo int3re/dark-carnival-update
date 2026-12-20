@@ -73,9 +73,39 @@ local function ricochet(hero,ds,ctx,hx,hy,rng,spirits)
 	return best,bx,by,hits
 end
 
+local function fire_shot(ds,u,bx,by,n,spirits,ctx)
+	local beh=hb.ab_beh(ds)
+	if has(beh,B_VECTOR) then
+		if dist(u.x,u.y,bx,by)<2 then bx=u.x+200 end
+		ctx.aim_log=" ricochet="..n..(spirits and " restless" or "")
+		if has(beh,B_UNIT) then return hb.cast_vec_tgt(ds,u.npc,bx,by,ctx) end
+		return hb.cast_vec(ds,u.x,u.y,bx,by,ctx)
+	elseif has(beh,B_POINT) then
+		return hb.cast_pos(ds,u.x,u.y,ctx)
+	elseif has(beh,B_UNIT) then
+		return hb.cast_tgt(ds,u.npc,ctx)
+	end
+	return false
+end
+
 function hb.muerta(hero, ctx, allow_fn)
 	local hx, hy = origin(hero)
 	local units = ctx.units
+
+	-- Keep the emergency veil available. Spend Q first only on a safe solo finish.
+	local one=#units==1 and units[1]
+	if one and not (ctx.peel or ctx.dodge_only or ctx.kiting or ctx.boss_fight or ctx.dodge_pending)
+		and ctx.hp>=0.60 and attackable(one) and not one.on_me and (one.hits_to_kill or 3)>1.05 then
+		local ds=hb.find_ab(hero,{"muerta_dead_shot","muerta_dead_shot_dc"},allow_fn)
+		local d=dist(hx,hy,one.x,one.y)
+		if ds and d<=hb.ab_range(hero,ds,1000) and hb.ready_ok(hero,ds,ctx) then
+			local speed=scope.special(ds,{"speed"})
+			local eta=(Ability.GetCastPoint(ds,false) or 0.15)+d/(speed>100 and speed or 2000)
+			if hb.magic_finish(hero,one,scope.special(ds,{"damage"})*0.95,eta) then
+				return fire_shot(ds,one,2*one.x-hx,2*one.y-hy,0,false,ctx)
+			end
+		end
+	end
 
 	-- 1) Pierce the Veil (physical immunity + massive magic attacks!)
 	local ult = hb.find_ab(hero, {"muerta_pierce_the_veil_dc","muerta_pierce_the_veil"}, allow_fn)
@@ -132,9 +162,8 @@ function hb.muerta(hero, ctx, allow_fn)
 	end
 
 	-- 4) Dead Shot (handles vector ricochet, point, or unit)
-	local ds = hb.find_ab(hero, {"muerta_dead_shot"}, allow_fn)
+	local ds = hb.find_ab(hero, {"muerta_dead_shot","muerta_dead_shot_dc"}, allow_fn)
 	if ds and hb.ready_ok(hero, ds, ctx) then
-		local beh = hb.ab_beh(ds)
 		local rng = hb.ab_range(hero, ds, 1000)
 		local spirits=fight.has_relic(hero,"restless_round") and call and (Ability.GetLevel(call) or 0)>0
 		local u,bx,by,n=ricochet(hero,ds,ctx,hx,hy,rng,spirits)
@@ -143,16 +172,7 @@ function hb.muerta(hero, ctx, allow_fn)
 			if not captain(u) and (u.hits_to_kill or 3)<=1.05 and n==0 then return false end
 			if deadeye and not spirits and not ctx.big and not ctx.kiting and n<2 and not captain(u)
 				and (u.hits_to_kill or 3)<=2 and dist(hx,hy,u.x,u.y)<=fighting_range(ctx)-250 then return false end
-			if has(beh,B_VECTOR) then
-				if dist(u.x,u.y,bx,by)<2 then bx=u.x+200 end
-				ctx.aim_log=" ricochet="..n..(spirits and " restless" or "")
-				if has(beh,B_UNIT) then return hb.cast_vec_tgt(ds,u.npc,bx,by,ctx) end
-				return hb.cast_vec(ds,u.x,u.y,bx,by,ctx)
-			elseif has(beh,B_POINT) then
-				return hb.cast_pos(ds,u.x,u.y,ctx)
-			elseif has(beh,B_UNIT) then
-				return hb.cast_tgt(ds,u.npc,ctx)
-			end
+			return fire_shot(ds,u,bx,by,n,spirits,ctx)
 		end
 	end
 	return false

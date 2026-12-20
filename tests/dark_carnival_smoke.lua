@@ -3458,6 +3458,24 @@ local function shopChecks3898()
         reset()
         io.stdout:write("4.0.10: Kunkka build, Doozy, charge reservation and free shop search OK\n")
     end
+    do -- Resolve the live panel when a stale hidden copy wins the normal search.
+        local old,helpers=world.hud,XHelpers
+        local hidden=panel("ShopFrame",nil,nil,{visible=false})
+        local visible,wrong=panel("ShopFrame"),panel("ShopFrame")
+        world.hud=panel("DotaHud",nil,{wrong,panel("CustomUIRoot",nil,{hidden,visible})})
+        local queries=0
+        XHelpers={XPanorama={GetPanelsByPath=function(_,path)
+            queries=queries+1
+            if path=="DotaHud/CustomUIRoot/ShopFrame" then return {wrong,hidden,visible} end
+        end}}
+        B.clear_panel_cache()
+        assert(s.find("ShopFrame",true)==visible and s.find("ShopFrame",true)==visible and queries==1)
+        XHelpers.XPanorama.GetPanelsByPath=error
+        B.clear_panel_cache()
+        assert(s.find("ShopFrame",true)==hidden)
+        world.hud,XHelpers=old,helpers
+        B.clear_panel_cache()
+    end
     do -- Ursa, shop 5. Confirm each free roll via the shop, stop on a target or paid price.
         local ui,shop,buyer=s.ui,s.shop,s.buyer
         hero.name,hero.items="npc_dota_hero_ursa",{[0]=ability("item_power_treads"),[1]=ability("item_pers")}
@@ -6548,6 +6566,14 @@ local function heroChecks3896()
         assert(not hb.SUPPORT.oracle(hero,ctx),"idle Edict with Flames out of range")
         ctx.support_rows[1].d=150
         hero.mana=150
+        local props,read=Enum.ModifierFunction,NPC.GetModifierProperty
+        Enum.ModifierFunction={MODIFIER_PROPERTY_DISABLE_HEALING=178}
+        NPC.GetModifierProperty=function(unit,prop) return unit==mate and prop==178 and 1 or 0 end
+        assert(not hb.SUPPORT.oracle(hero,ctx) and play.fight.can_heal(hero),"Edict for blocked heal")
+        mate.mods.modifier_oracle_fates_edict_dc=true
+        assert(not hb.SUPPORT.oracle(hero,ctx),"Flames on heal-blocked ally")
+        mate.mods.modifier_oracle_fates_edict_dc=nil
+        Enum.ModifierFunction,NPC.GetModifierProperty=props,read
         assert(hb.oracle(hero,ctx) and used==w)
         hero.mana=100
         assert(not hb.oracle(hero,ctx),"Rain stole reserve before Edict confirmation")
@@ -7234,7 +7260,38 @@ local function hero_regressions3895()
         local target=unit(360,3400)
         assert(hb.void_spirit(hero,context(target)) and hb.void_pull and math.abs(hb.void_pull.x-96)<2)
         world.t=world.t+0.32
-        assert(hb.void_spirit(hero,context(target)) and used==portal,"missed recent Remnant")
+        local pack=f.context(hero,{target,unit(510,4100),unit(690,5000)},target,"dc_selfplay",false)
+        local rotation=Entity.GetRotation
+        Entity.GetRotation=function() return {GetForward=function() return Vector(1,0,0) end} end
+        assert(hb.void_spirit(hero,pack) and used==portal,"missed recent Remnant")
+        Entity.GetRotation=rotation
+        local p=assert(f.void_phase,"missing offensive portal plan")
+        p.start=world.t
+        assert(not f.void_pick(p,world.t+0.7,error))
+        assert(not f.void_pick(p,world.t+0.9,function() return false end),"unsafe portal")
+        p.done,p.sample=nil,nil
+        assert(not f.void_pick(p,world.t+0.7,error))
+        local px,py=f.void_pick(p,world.t+0.9,function() return true end)
+        assert(px and math.abs(px-520)<1 and math.abs(py)<1 and not f.void_pick(p,world.t+0.95,error))
+        local manual,enabled,on=play.run.manual_until,play.ui.fight:Get(),play.run.on
+        play.ui.fight:Set(true)
+        play.run.on=true
+        hero.mods.modifier_void_spirit_dissimilate_phase_dc=true
+        p.done,p.sample,p.start=nil,nil,nil
+        local moves,old_order=0,Player.PrepareUnitOrders
+        Player.PrepareUnitOrders=function(_,kind,_,pos)
+            assert(kind==Enum.UnitOrder.DOTA_UNIT_ORDER_MOVE_TO_POSITION and math.abs(pos.x-520)<1)
+            moves=moves+1
+        end
+        assert(play.ext.void_phase_tick(hero,world.t),"missed active phase")
+        assert(play.ext.void_phase_tick(hero,world.t+0.7) and moves==0)
+        assert(play.ext.void_phase_tick(hero,world.t+0.9) and moves==1,"no portal order")
+        assert(play.ext.void_phase_tick(hero,world.t+0.95) and moves==1,"duplicate portal order")
+        Player.PrepareUnitOrders=old_order
+        play.run.manual_until=world.t+1
+        assert(not play.ext.void_phase_tick(hero,world.t) and not f.void_phase,"manual portal override")
+        play.run.manual_until,play.run.on=manual,on
+        play.ui.fight:Set(enabled)
         equip("void_spirit",step,portal)
         hero.hp=math.floor(hero.max_hp*0.3)
         local ctx=context(unit(100,3000))
@@ -7244,7 +7301,7 @@ local function hero_regressions3895()
         hero.hp=math.floor(hero.max_hp*0.3)
         ctx=context(unit(100,3000))
         ctx.landing_safe=function() return false end
-        assert(hb.void_spirit(hero,ctx) and used==portal,"no safe exit, phase instead")
+        assert(hb.void_spirit(hero,ctx) and used==portal and not f.void_phase,"no safe exit, phase instead")
         local danger=function(x,y) return math.abs(y)<45 and x<480 and 1 or 0 end
         local pt=hb.aw_rejoin_point(860,0,0,0,128,danger)
         assert(pt and math.abs(pt.y)>45 and not hb.aw_rejoin_point(860,0,0,0,128,function() return 1 end))
@@ -7410,6 +7467,16 @@ local function hero_regressions3895()
         assert(f.invoker_step(hero,ctx)=="cast" and calls==2,"rejection blocked future Cold Snap")
         assert(reads<=25,"Invoker repeatedly scanned D/F while evaluating recipes")
         NPC.GetAbilityByIndex=get
+        local emp=ability("invoker_emp_dc",{behavior=B_POINT,range=950,specials={area_of_effect=220}})
+        equip("invoker",q,w,e,emp)
+        local a,b,c,d=unit(-550,3000),unit(450,3000),unit(530,3000),unit(620,3000)
+        a.weight=120
+        b.npc.mana,c.npc.mana,d.npc.mana=0,0,0
+        ctx=f.context(hero,{a,b,c,d},a,"dc_selfplay",false)
+        assert(f.invoker_step(hero,ctx)=="cast" and used==emp and where.x>395,"EMP missed manaless pack")
+        a.immune,b.prio_destroy,c.immune,d.immune=true,true,true,true
+        world.t=world.t+30
+        assert(not f.invoker_step(hero,ctx),"EMP spent on immune targets")
     end
     do
         local m=npc("npc_dota_hero_arc_warden",2,80,0,{is_hero=true,mods={modifier_arc_warden_tempest_double_dc=true}})
@@ -7570,7 +7637,17 @@ local function dodgeRegression3895()
                 origin=Vector(x,600,128),velocity=Vector(1200,0,0)})
             H.tick(hero)
         end
-        shoot(301,-440,other)
+        local manager=LinearProjectilesManager
+        local partial={handle=301,name="lich_icicle",source=other,origin=Vector(-440,600,128)}
+        LinearProjectilesManager={get_by_handle=function() return {handle=302,velocity=Vector(1200,0,0)} end}
+        H.on_linear_create(partial)
+        H.tick(hero)
+        assert(not H.imminent_hits(unit,0,600,world.t,24),"accepted the wrong handle")
+        LinearProjectilesManager.get_by_handle=function(_,h) return {handle=h,velocity=Vector(1200,0,0)} end
+        H.on_linear_create(partial)
+        H.tick(hero)
+        assert(not partial.velocity and H.imminent_hits(unit,0,600,world.t,24),"missed partial callback")
+        LinearProjectilesManager=manager
         assert(not D.lethal_impact(unit,3),"save spent on one survivable icicle")
         shoot(302,-540,other)
         assert(not D.lethal_impact(unit,3),"same caster counted twice")
@@ -7596,6 +7673,12 @@ local function dodgeRegression3895()
         H.tick(hero)
         assert(not H.query(0,0,world.t).tracking_soon,"ally shot selected as local")
         assert(math.abs((D.lethal_impact(unit,5) or 0)-0.4)<0.001,"ignored ally projectile")
+        unit.hp=2100
+        assert(not D.lethal_impact(unit,5),"single tracking shot spent a save")
+        shoot(304,-440,other)
+        assert(math.abs((D.lethal_impact(unit,5) or 0)-0.4)<0.001,"missed combined icicle and missile")
+        H.on_linear_destroy({handle=304})
+        unit.hp=1000
         unit.pos=Vector(-500,600,128)
         world.t=world.t+0.04
         H.tick(hero)
@@ -14695,6 +14778,17 @@ local function regressions3862()
         assert(not B.try_swap_weak_slot(5941,false,world.t),"sold a pinned component")
         shop.offers[2]=nil
         assert(B.try_swap_weak_slot(5941,false,world.t) and sold==hero.items[3],"Oracle could not replace cheap gear at 5941")
+        local swaps=s.buyer.swaps or 0
+        assert(s.buyer.sale and (s.buyer.swaps or 0)==swaps and not B.try_swap_weak_slot(5941,false,world.t+0.1))
+        s.build.OnUnitInventoryUpdated({})
+        assert(not s.buyer.sale.changed)
+        s.build.OnUnitInventoryUpdated(hero)
+        hero.items[3],hero.items[12]=nil,sold
+        assert(B.settle_sale(world.t+0.2) and not s.buyer.sale.absent,"stash move treated as sale")
+        hero.items[12]=nil
+        assert(B.settle_sale(world.t+0.4) and s.buyer.sale.absent)
+        assert(not B.settle_sale(world.t+0.6) and s.buyer.swaps==swaps+1)
+        hero.items[3]=sold
         local prev_strategy=shop.strategy
         hero.name="npc_dota_hero_crystal_maiden_dc"
         shop.strategy=B.shop_context(s.hero_profile())
@@ -14710,6 +14804,9 @@ local function regressions3862()
         assert(not B.try_swap_weak_slot(5941,false,world.t),"CM sold a locked component")
         Item.IsCombineLocked=lock
         assert(B.try_swap_weak_slot(5941,false,world.t) and sold==hero.items[3],"CM could not finish Octarine")
+        assert(not B.settle_sale(world.t+2) and not s.buyer.sale and s.buyer.sale_blocked)
+        assert(s.buyer.swaps==0 and not B.try_swap_weak_slot(5941,false,world.t+6),"sold twice after timeout")
+        s.buyer.sale_blocked=nil
         hero.name="npc_dota_hero_oracle"
         shop.strategy=prev_strategy
         B.read_grid,Player.PrepareUnitOrders=grid,order
@@ -15751,6 +15848,15 @@ local function regressions3859()
         assert(tick(0.10).count==2,"unrelated plasma field lost")
         H.on_particle_destroy({index=9802})
         assert(tick(0.10).count==1)
+        local sides={}
+        local patch={sh="zone",burn=true,r=120,x=300,y=0,t_exp=world.t+1}
+        H.escape.fire_tangents({patch},0,0,24,world.t,function(x,y)
+            assert(x>0 and math.abs(y)*300/math.sqrt(x*x+y*y)>=159.9,"tangent entered flames")
+            sides[y>0 and 1 or 2]=true
+        end)
+        assert(sides[1] and sides[2],"missing escape on one side of fire")
+        H.escape.fire_tangents({patch},0,0,24,world.t+2,error)
+        H.escape.fire_tangents({patch},300,0,24,world.t,error)
         local edge
         H.escape.field_edges(H.active_list(),0,0,24,world.t,{1},{0},function(x,y) edge=x end,305)
         local h=H.active_list()[1]
@@ -16218,6 +16324,16 @@ local function regressions3857()
         hero.mods={modifier_item_dark_carnival_relic_deadeye_flintlocks=true}
         a.hits_to_kill=1
         assert(not go({a}),"Dead Shot on trivial creep")
+        wc.cd,r.cd,ds.specials.damage=0,0,1800
+        hero.mods={modifier_item_dark_carnival_relic_revenant_charm=true}
+        b.big,b.weight,b.hits_to_kill=true,4,4
+        ok,ctx=go({b})
+        assert(ok and ctx.cast_name==ds.name,"Muerta wasted a large spell on a lethal Dead Shot")
+        local getbar=NPC.GetBarriers
+        NPC.GetBarriers=function() return {magic={current=3000}} end
+        ok,ctx=go({b})
+        assert(ok and ctx.cast_name~=ds.name,"Dead Shot ignored barrier")
+        NPC.GetBarriers,r.cd,ds.specials.damage=getbar,world.t+200,nil
         ds.cd=world.t+100
         wc.cd=0
         hero.mods={modifier_item_dark_carnival_relic_revenant_charm=true}

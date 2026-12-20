@@ -29,11 +29,11 @@ local function dazzle_aid(hero,ctx,allow_fn)
 			local urgent=a.hp<0.49 or hb.graved(a.unit) or hb.promised(a.unit) or (a.hp<0.70 and a.drop>0.075)
 			local hurt=a.missing>=amount*0.78 and a.hp<0.87
 			local shield=charm and a.near>0 and (a.drop>0 or a.near>=2)
-			if urgent or hurt or shield then
+			if shield or ((urgent or hurt) and fight.can_heal(a.unit)) then
 				local sc=1-a.hp+math.min(0.20,a.drop)+(urgent and 2 or 0)+(shield and 0.25 or 0)
 					+math.min(3,a.near)*0.03+(a.unit~=hero and 0.15 or 0)
 				for _,b in ipairs(team) do
-					if a~=b and b.missing>=amount*0.6 and dist(a.x,a.y,b.x,b.y)<=bounce then sc=sc+0.12 end
+					if a~=b and b.missing>=amount*0.6 and dist(a.x,a.y,b.x,b.y)<=bounce and fight.can_heal(b.unit) then sc=sc+0.12 end
 				end
 				if not rank or sc>rank then target,rank=a,sc end
 			end

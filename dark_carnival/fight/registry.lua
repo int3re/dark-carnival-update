@@ -36,7 +36,7 @@ function hb.reset()
 	hb.zones={}
 	hb.tide_hit,hb.tide_charged=nil,nil
 	hb.vac_x, hb.vac_y, hb.vac_t = nil, nil, -99
-	hb.hw,hb.void_pull=nil,nil
+	hb.hw,hb.void_pull,fight.void_phase=nil,nil,nil
 	hb.ward_x, hb.ward_y, hb.ward_t = nil, nil, -99
 	hb.shrap_x, hb.shrap_y, hb.shrap_t = nil, nil, -99
 	hb.sniper_aim,hb.sniper_retry=nil,nil
@@ -125,6 +125,16 @@ function hb.enemies_in(units, px, py, r)
 		end
 	end
 	return n, score
+end
+
+-- A blocked heal must not suppress a protective spell or an offensive cast.
+function fight.can_heal(unit)
+	local prop=Enum.ModifierFunction and Enum.ModifierFunction.MODIFIER_PROPERTY_DISABLE_HEALING
+	if prop and NPC.GetModifierProperty then
+		local ok,value=pcall(NPC.GetModifierProperty,unit,prop)
+		if ok and type(value)=="number" and value>0 then return false end
+	end
+	return true
 end
 
 -- Rank both the caster and allies. Do not spend two emergency saves on the same unit.

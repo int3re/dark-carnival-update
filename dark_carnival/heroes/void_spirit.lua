@@ -48,6 +48,71 @@ local function retreat(hero,ctx,step,hx,hy)
 	if bx then return hb.cast_pos(step,bx,by,ctx) end
 end
 
+-- Only a successful offensive Remnant follow-up can arm portal selection.
+local function plan_exit(hero,ctx,dis,t,x,y,phase,radius)
+	if ctx.tag~="dc_selfplay" or ctx.hp<0.72 or ctx.kiting or ctx.trapped or ctx.spotlight
+		or ctx.boss_fight or ctx.exit_rush or ctx.dodge_only or fight.brawl or #ctx.units<3
+		or phase<0.55 or phase>1.2 or not Entity.GetRotation then return end
+	local rot=Entity.GetRotation(hero)
+	local f=rot and rot.GetForward and rot:GetForward()
+	if not f or f.x*f.x+f.y*f.y<0.5 then return end
+	local ring=scope.special(dis,{"first_ring_distance_offset"})
+	local count=scope.special(dis,{"portals_per_ring"})
+	if ring<=0 then ring=520 end
+	if count<=0 then count=6 end
+	if ring>850 or count<3 or count>12 or count%1~=0 then return end
+	local mobs={}
+	for _,u in ipairs(ctx.units) do
+		if u.npc and u.visible~=false and not (u.decoy or u.immune or u.attack_only)
+			and (u.hp or 1)>0 and (x-u.x)^2+(y-u.y)^2<=(ring+radius+650)^2 then
+			if #mobs>=24 then return end
+			mobs[#mobs+1]={npc=u.npc}
+		end
+	end
+	if #mobs>=3 then
+		return {hero=hero,cast=t,x=x,y=y,z=Entity.GetAbsOrigin(hero).z,phase=phase,radius=radius,
+			angle=math.atan(f.y,f.x),count=count,ring=ring,mobs=mobs}
+	end
+end
+
+function fight.void_pick(p,t,safe)
+	local left=p.start+p.phase-t
+	if p.done or left<0.12 or left>0.45 or (p.sample and left>0.24) then return end
+	local dt=p.sample and t-p.sample
+	if dt and (dt<0.05 or dt>0.38) then return end
+	for _,m in ipairs(p.mobs) do
+		local u=m.npc
+		if Entity.IsEntity(u) and Entity.IsAlive(u) and not Entity.IsDormant(u) then
+			local x,y=origin(u)
+			if dt and m.x then
+				local dx,dy=x-m.x,y-m.y
+				if dx*dx+dy*dy<(650*dt)^2 then x,y=x+dx*left/dt,y+dy*left/dt end
+			end
+			m.x,m.y=x,y
+		else m.x=nil end
+	end
+	if not dt then p.sample=t;return end
+	p.done=true
+	local function hits(x,y,r)
+		local n=0
+		for _,m in ipairs(p.mobs) do
+			if m.x and (m.x-x)^2+(m.y-y)^2<=r*r then n=n+1 end
+		end
+		return n
+	end
+	local best=math.max(2,hits(p.x,p.y,p.radius+15)+1)
+	local bx,by
+	for i=0,p.count-1 do
+		local angle=p.angle+i*2*math.pi/p.count
+		local x,y=p.x+math.cos(angle)*p.ring,p.y+math.sin(angle)*p.ring
+		local n=hits(x,y,p.radius-35)
+		if n>best and hits(x,y,140)<=2 and hits(x,y,350)<=4 and safe(x,y,p.z) then
+			best,bx,by=n,x,y
+		end
+	end
+	return bx,by
+end
+
 function hb.void_spirit(hero, ctx, allow_fn)
 	local hx, hy = origin(hero)
 	local units = ctx.units
@@ -66,8 +131,10 @@ function hb.void_spirit(hero, ctx, allow_fn)
 		if ok then return ok,cp,inst end
 	end
 	if dis and not ctx.dodge_pending and (risk or pulled(hero,ctx,now,phase,radius)) and hb.ready_ok(hero,dis,ctx) then
-		hb.void_pull=nil
-		return hb.cast_nt(dis,ctx)
+		hb.void_pull,fight.void_phase=nil,nil
+		local sent,cp,inst=hb.cast_nt(dis,ctx)
+		if sent and not risk then fight.void_phase=plan_exit(hero,ctx,dis,now,hx,hy,phase,radius) end
+		return sent,cp,inst
 	end
 
 	-- 1) Resonant Pulse (physical shield + AoE nuke; Reverberating Gloves adds huge AS!)

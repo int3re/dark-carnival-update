@@ -847,7 +847,7 @@ local flux_mods={"modifier_arc_warden_flux_dc","modifier_arc_warden_flux"}
 local function needs_flux(unit,t)
 	local pending=hb.aw_flux_at
 	if pending and pending.unit==unit and t>=pending.t and t-pending.t<0.85 then return false end
-	return hb.aw_debuff_rem(unit,flux_mods,t)<=0.6
+	return hb.aw_debuff_rem(unit,flux_mods,t)<=0.6 and fight.can_heal(unit)
 end
 
 local function friendly_flux(ab)

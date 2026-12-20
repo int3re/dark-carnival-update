@@ -107,5 +107,5 @@ jobs:
             echo "Release already exists. Keeping its assets."
             exit 0
           fi
-          gh release create "$TAG" --verify-tag --title "Dark Carnival $version" \
+          gh release create "$TAG" --verify-tag --title "Балаган Безумия · Curtain Call $version" \
             --notes-file release.md "$file" "$file.sha256"
