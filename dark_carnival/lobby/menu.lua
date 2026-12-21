@@ -77,6 +77,7 @@ local function group(name, title)
 end
 
 local ui = {}
+PAGES.pick_ui=ui
 local pick_group = group("Hero Select", S.pick)
 ui.auto_pick = pick_group:Find("Auto Pick") or pick_group:Switch("Auto Pick", true, "\u{f007}")
 ui.auto_pick:ForceLocalization(S.auto_pick)

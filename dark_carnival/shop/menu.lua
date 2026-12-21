@@ -102,6 +102,7 @@ local S = TEXT[language_code] or TEXT.en
 local menu = PAGES.group(PAGES.shop, "Build Helper")
 menu:ForceLocalization(language_code == "ru" and "Помощник сборки" or "Build helper")
 local ui = {}
+PAGES.shop_ui=ui
 local result_help,plan_help
 do
 	ui.enable = menu:Find("Enable") or menu:Switch("Enable", true, "\u{f0ad}")

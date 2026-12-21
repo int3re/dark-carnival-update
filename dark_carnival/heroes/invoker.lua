@@ -477,6 +477,55 @@ local function inv_forged_count(hero,cap)
 	return n
 end
 
+-- Use only confirmed lifts. Never infer a lift from a Tornado order
+-- (it can miss, expire early, or pass through an immune boss).
+local function inv_lifted(u,t,impact)
+	if not (u and u.npc and NPC.GetModifier and Modifier.GetDieTime) then return false end
+	local m=NPC.GetModifier(u.npc,"modifier_invoker_tornado_dc") or NPC.GetModifier(u.npc,"modifier_invoker_tornado")
+	if not m then return false end
+	local expires=Modifier.GetDieTime(m)
+	return type(expires)=="number" and expires>t+impact-0.04 and expires>t and expires<t+8
+end
+
+local function inv_grounded(units,hx,hy,t,delay,blast)
+	local keep
+	for i,u in ipairs(units) do
+		local impact=delay
+		if blast then impact=impact+math.max(0,dist(hx,hy,u.x,u.y)-225-(u.hull or 24))/1100 end
+		if inv_lifted(u,t,impact) then
+			if not keep then
+				keep={}
+				for j=1,i-1 do keep[j]=units[j] end
+			end
+		elseif keep then keep[#keep+1]=u end
+	end
+	return keep or units
+end
+
+-- Prefer an ally who can already land attacks on the focus. Self wins ties.
+local function inv_alacrity(hero,focus,hx,hy,range)
+	local best,score=nil,-1
+	local ms=Enum.ModifierState
+	local function consider(a)
+		if not a or not Entity.IsEntity(a) or not Entity.IsAlive(a) or Entity.IsDormant(a)
+			or not Entity.IsSameTeam(hero,a) or NPC.IsIllusion(a) or NPC.IsStunned(a)
+			or NPC.HasState(a,ms.MODIFIER_STATE_DISARMED) or NPC.HasState(a,ms.MODIFIER_STATE_INVULNERABLE)
+			or NPC.HasState(a,ms.MODIFIER_STATE_UNTARGETABLE) or NPC.HasState(a,ms.MODIFIER_STATE_OUT_OF_GAME)
+			or NPC.HasModifier(a,"modifier_invoker_alacrity") or NPC.HasModifier(a,"modifier_invoker_alacrity_dc") then return end
+		local x,y=origin(a)
+		if a~=hero and dist(hx,hy,x,y)>range-8 then return end
+		local value=math.max(1,attack_damage(a))*math.max(0.1,NPC.GetAttacksPerSecond(a,false) or 1)
+		local reach=(NPC.GetAttackRange(a) or 150)+(NPC.GetAttackRangeBonus(a) or 0)+90
+		if dist(x,y,focus.x,focus.y)>reach then value=value*0.35 end
+		if value>score then best,score=a,value end
+	end
+	consider(hero)
+	if not fight.brawl then
+		for _,a in ipairs(fight.heroes()) do if a~=hero then consider(a) end end
+	end
+	return best
+end
+
 -- Check whether a canonical Invoker spell has a valid, high-value cast right now, and optionally execute it.
 local function inv_eval_cast(hero, canon, ab, ctx, do_cast)
 	local t = GameRules.GetGameTime()
@@ -519,22 +568,8 @@ local function inv_eval_cast(hero, canon, ab, ctx, do_cast)
 		return true, (count == 0 and 92 or 66)
 	elseif canon == "invoker_alacrity" then
 		if near_d > 1600 then return false, 0 end
-		local tgt = nil
-		if not NPC.HasModifier(hero, "modifier_invoker_alacrity") then
-			tgt = hero
-		else
-			-- Already have Alacrity on self -> buff the nearest living ally hero in range!
-			local team = Entity.GetTeamNum(hero)
-			local ok_a, allies = pcall(Heroes.InRadius, Vector(hx, hy, hz), 650 + bonus, team, Enum.TeamType.TEAM_FRIEND, true, true)
-			if ok_a and type(allies) == "table" then
-				for i = 1, #allies do
-					local a = allies[i]
-					if a ~= hero and Entity.IsAlive(a) and not NPC.IsIllusion(a) and not NPC.HasModifier(a, "modifier_invoker_alacrity") then
-						tgt = a; break
-					end
-				end
-			end
-		end
+		local r=ab and Ability.GetCastRange(ab) or 0
+		local tgt=inv_alacrity(hero,ctx.boss_u or ctx.focus or near,hx,hy,(r>0 and r or 650)+bonus)
 		if not tgt then return false, 0 end
 		if do_cast and ab then
 			if not cast_route_ok(ctx.tag, ab, Entity.GetAbsOrigin(tgt)) then return false, 0 end
@@ -543,19 +578,35 @@ local function inv_eval_cast(hero, canon, ab, ctx, do_cast)
 			inv_record_cast(canon, ab, t)
 			return true, 0.05
 		end
-		return true, (tgt == hero and 94 or 74)
+		return true, 94
 	elseif canon == "invoker_chaos_meteor" then
 		local range = math.max(ab and Ability.GetCastRange(ab) or 700, 700) + bonus
-		local x, y, score, hits = fight.best_line(hx, hy, units, 275, math.min(range + 500, 1250), 300, 1.15, ctx.focus)
+		local land=inv_valid_ab(ab) and scope.special(ab,{"land_time"}) or 0
+		if land<=0 then land=1.30 end
+		local dt=land+inv_latency()+(ab and Ability.GetCastPoint(ab,false) or 0.05)
+		units=inv_grounded(units,hx,hy,t,dt,false)
+		local focus=#units==#ctx.units and ctx.focus or nil
+		local x, y, score, hits = fight.best_line(hx, hy, units, 275, math.min(range + 500, 1250), 300, 1.15, focus)
 		if not x or hits <= 0 then
-			x, y, score, hits = fight.best_circle(hx, hy, units, 275, range, 1.15, ctx.focus)
+			x, y, score, hits = fight.best_circle(hx, hy, units, 275, range, 1.15, focus)
 		end
 		if not x or hits <= 0 then return false, 0 end
 		if hits < 2 and score < 2.0 and not ctx.big and (ctx.mana or 1) < 0.25 then return false, 0 end
 		if do_cast and ab then
+			-- Start the roll just before a stationary single target,
+			-- inside the impact radius. Preserve line aim for packs.
+			if #units==1 and not units[1].attack_only and not units[1].decoy then
+				local u=units[1]
+				local vx,vy=u.vx or 0,u.vy or 0
+				local d=dist(hx,hy,u.x,u.y)
+				if vx*vx+vy*vy<80^2 and d>90 and d<=range+100 then
+					local radius=scope.special(ab,{"area_of_effect","radius"})
+					local offset=math.min(d-65,(radius>0 and radius or 275)*0.6)
+					x,y=u.x+vx*dt-(u.x-hx)*offset/d,u.y+vy*dt-(u.y-hy)*offset/d
+				end
+			end
 			local cp = inv_clamp_pos(hx, hy, x, y, math.max(300, range - 25), hz)
-			if not cast_route_ok(ctx.tag, ab, cp) then return false, 0 end
-			if Ability.CastPosition(ab, cp, false, push, true, ctx.tag)==false then return false,0 end
+			if not inv_safe_cast_pos(hero,ab,cp,push,ctx.tag) then return false,0 end
 			mark(ab)
 			inv_record_cast(canon, ab, t)
 			invoker_mem.meteor_at = t
@@ -565,7 +616,9 @@ local function inv_eval_cast(hero, canon, ab, ctx, do_cast)
 		return true, prio
 	elseif canon == "invoker_deafening_blast" then
 		local range = math.max(ab and Ability.GetCastRange(ab) or 1000, 950) + bonus
-		local x, y, score, hits = fight.best_line(hx, hy, units, 250, math.min(range, 1100), 1100, 0.15, ctx.focus)
+		local dt=inv_latency()+(ab and Ability.GetCastPoint(ab,false) or 0.05)
+		units=inv_grounded(units,hx,hy,t,dt,true)
+		local x, y, score, hits = fight.best_line(hx, hy, units, 250, math.min(range, 1100), 1100, 0.15, #units==#ctx.units and ctx.focus or nil)
 		if not x or hits <= 0 then return false, 0 end
 		local post_meteor = (t - (invoker_mem.meteor_at or -99)) <= 2.4
 		local close_n = 0
@@ -576,8 +629,7 @@ local function inv_eval_cast(hero, canon, ab, ctx, do_cast)
 		if not post_meteor and not peel and hits < 2 and score < 2.0 and not ctx.big and (ctx.mana or 1) < 0.25 then return false, 0 end
 		if do_cast and ab then
 			local cp = inv_clamp_pos(hx, hy, x, y, math.max(300, range - 25), hz)
-			if not cast_route_ok(ctx.tag, ab, cp) then return false, 0 end
-			if Ability.CastPosition(ab, cp, false, push, true, ctx.tag)==false then return false,0 end
+			if not inv_safe_cast_pos(hero,ab,cp,push,ctx.tag) then return false,0 end
 			mark(ab)
 			inv_record_cast(canon, ab, t)
 			return true, 0.05
@@ -687,7 +739,7 @@ local function inv_eval_cast(hero, canon, ab, ctx, do_cast)
 		local dt=ss_delay+inv_latency()+(ab and Ability.GetCastPoint(ab,false) or 0.05)
 		local projected={}
 		for _,u in ipairs(units) do
-			if fight.volley_target(u) and fight.expected_health(u,u.hp or Entity.GetHealth(u.npc),t,dt)>0 then
+			if fight.volley_target(u) and not inv_lifted(u,t,dt) and fight.expected_health(u,u.hp or Entity.GetHealth(u.npc),t,dt)>0 then
 				local vx,vy=u.vx or 0,u.vy or 0
 				local lead=dt
 				local controlled=disabled(u.npc) or NPC.HasModifier(u.npc,"modifier_invoker_tornado")

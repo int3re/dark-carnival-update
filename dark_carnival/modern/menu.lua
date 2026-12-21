@@ -54,6 +54,7 @@ function M.link(from,id,icon,title,to)
 end
 
 function M.prepare()
+	M.start=M.group("Dark Carnival","Quick start")
 	local quick = M.group("Dark Carnival", "Navigation")
 	quick:ForceLocalization(ru and "Быстрый доступ" or "Quick access")
 	M.group("Dark Carnival", "Updates")

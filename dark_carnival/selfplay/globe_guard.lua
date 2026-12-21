@@ -32,6 +32,7 @@ function side.sample_drift(hero, t)
 end
 
 function side.block_dash(data)
+	if ui.native_games:Get() then return false end
 	if not run.on or not ui.enable:Get() or not ui.sideshows:Get() or not data or not data.ability
 		or data.order ~= Enum.UnitOrder.DOTA_UNIT_ORDER_CAST_NO_TARGET or not data.identifier
 		or data.identifier == "" or data.identifier == "dc_combo" then return false end

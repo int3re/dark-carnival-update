@@ -260,6 +260,11 @@ function rd.cast_spell_on(hero, ab, target, max_dist, cur_dist, tag, push, dispe
 	if not ready(hero, ab) or (rd.spell_enabled and not rd.spell_enabled(ab))
 		or (fight.nether_ward and fight.nether_ward(hero,nil,ab)) then return false end
 	local name=Ability.GetName(ab)
+	-- The reactive loop can run before the normal hero rotation.
+	if target and (name:find("shallow_grave",1,true) or name:find("false_promise",1,true))
+		and (scope.hb.promised(target) or scope.hb.graved(target)) then return false end
+	if (name=="ursa_enrage" or name=="ursa_enrage_dc")
+		and (NPC.HasModifier(hero,"modifier_ursa_enrage") or NPC.HasModifier(hero,"modifier_ursa_enrage_dc")) then return false end
 	if name=="legion_commander_press_the_attack_dc" or name=="legion_commander_press_the_attack" then
 		local cc=fight.press_target(ab,target)
 		if not cc or (dispel and cc==0) or (target~=hero and fight.is_double(target)) then return false end
@@ -655,7 +660,9 @@ function fight.reactive_defense_tick(hero, tag, push, opts)
 				if rd.try_item_self(hero, inv, "item_royale_with_cheese", t, mana, tag, push, reason) then return true end
 			end
 			-- 2b) Combat-continuing lifesteal / spell-lifesteal / BKB
-			if tag~="dc_selfplay" and enemies_950 > 0 and not self_disarm and not NPC.HasModifier(hero, "modifier_item_satanic_unholy") then
+			if tag~="dc_selfplay" and inv.item_satanic and enemies_950 > 0 and not self_disarm
+				and not NPC.HasModifier(hero,"modifier_item_satanic_unholy")
+				and fight.can_heal(hero) and fight.can_drain(hero,units) then
 				if rd.try_item_self(hero, inv, "item_satanic", t, mana, tag, push, reason) then return true end
 			end
 			if inv.item_bloodstone and fight.need_bloodstone(hero,units) then

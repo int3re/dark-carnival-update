@@ -3162,16 +3162,50 @@ local function matches_skill(ability,name)
 		and key:sub(1,#want+1)==want.."_"
 end
 
+-- A paid scroll can arrive alongside another variant of the same
+-- ability. Only disambiguate confirmed local items, and only on a
+-- unique, recognised stat. Unknown or compound variants stay pending.
+local scroll_stats={
+	damage={"DAMAGE","УРОН"},radius={"RADIUS","РАДИУС"},width={"WIDTH","ШИРИН"},
+	level={"LEVEL","УРОВ"},additional_charges={"CHARGE","ЗАРЯД"},
+	abilitycooldown_abilitymanacost={"COOLDOWN","ПЕРЕЗАРЯД"},
+	duration={"DURATION","ДЛИТЕЛЬНОСТ"},damage_per_stack={"DAMAGE PER STACK","УРОН ЗА ЭФФЕКТ"},
+	max_swipe_stack={"MAX STACK","МАКСИМУМ ЭФФЕКТ"},bonus_reset_time={"RESET TIME","ВРЕМЯ СБРОСА"},
+}
+local function local_scroll_variant(cur,ids,aug)
+	if not (aug and aug.ability and aug.lines and #aug.lines>0) then return end
+	local text=(B.AUG or use("assets.dc_augments")).upper(table.concat(aug.lines," "):gsub("<[^>]*>",""))
+	local stem=skill_key(aug.ability).."_"
+	local best
+	for _,id in ipairs(ids) do
+		local key=skill_key(cur[id])
+		if key:sub(1,#stem)~=stem then return end
+		local words=scroll_stats[key:sub(#stem+1)]
+		if not words then return end
+		for _,word in ipairs(words) do
+			if text:find(word,1,true) then
+				if best then return end
+				best=id
+				break
+			end
+		end
+	end
+	return best
+end
+
 function B.scroll_receipt(before,cur,aug,local_items)
 	local want=aug and aug.ability
-	local found
+	local found,ids
 	for idx in pairs(local_items or {}) do
 		local name=cur[idx]
 		if name and not before[idx] and not B.block_auto_affix(name) and (not want or want=="" or matches_skill(want,name)) then
-			if found then return nil end
-			found=idx
+			if found then
+				ids=ids or {found}
+				ids[#ids+1]=idx
+			else found=idx end
 		end
 	end
+	if ids then return local_scroll_variant(cur,ids,aug) end
 	if found then return found end
 	for idx,name in pairs(cur) do
 		if not before[idx] and not B.block_auto_affix(name) and (not want or want=="" or matches_skill(want,name)) then
@@ -3456,7 +3490,7 @@ local function socket_step()
 	local adv = aug_lib.best_socket(view, aug_hint, cur_aff[new], hero, {
 		affix_by_item = by_item,
 		sock_counts = sock_counts,
-		keep_score = B.keep_score,
+		keep_score = B.keep_score, augment_relic=B.augment_relic,
 		eval_worth = augment_worth,
 		item_data = ITEM_DATA,
 		prof = prof,
@@ -4146,7 +4180,7 @@ function B.try_auto_socket_loose(sync_only)
 			local adv_l = aug_lib.best_socket(gview, nil, target_aff.name, hero, {
 				affix_by_item = affix_by_item,
 				sock_counts = mgr_sock_counts,
-				keep_score = B.keep_score,
+				keep_score = B.keep_score, augment_relic=B.augment_relic,
 				eval_worth = augment_worth,
 				item_data = ITEM_DATA,
 				prof = prof_s,
@@ -4414,8 +4448,8 @@ local function send_purchase(pick, way, money, forced_part)
             -- A craft, swap or manual socket change can invalidate the plan.
             local aug=B.AUG or use("assets.dc_augments")
             local by,_,counts,ids=aug.read_affix_manager(B.game_mode())
-            local _,free,_,multi,sabre=aug.free_sockets(Heroes.GetLocal(),B.read_grid(true),counts,by,ids,ITEM_DATA)
-            if not B.scroll_fits(pick,{charge_sockets=free,sabre_socket=sabre}) then return false,"нет свободного гнезда в активном предмете" end
+            local _,free,_,multi,sabre,ermacor=aug.free_sockets(Heroes.GetLocal(),B.read_grid(true),counts,by,ids,ITEM_DATA)
+            if not B.scroll_fits(pick,{charge_sockets=free,sabre_socket=sabre,ermacor_sockets=ermacor}) then return false,"нет свободного гнезда в активном предмете" end
             if pick.needs_neighbors and (multi or 0)==0 then return false,"нет соседнего гнезда для усилителя" end
         end
 		-- the scroll lands as a loose augment; socket_step puts it in the best long-term item

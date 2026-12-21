@@ -100,7 +100,7 @@ function F.step(t, money, key)
 	B.sockets_full_sig = nil
 	local v = B.stats_view()
 	local prof = scope.hero_profile(v)
-	local ctx = {affix_by_item=by_item, sock_counts=counts, keep_score=B.keep_score,
+	local ctx = {affix_by_item=by_item, sock_counts=counts, keep_score=B.keep_score, augment_relic=B.augment_relic,
 		item_data=scope.ITEM_DATA, prof=prof, v=v, state=shop.state}
 	local blocked=B.socket_blocks(hero,t)
 	for key,n in pairs(retry.slots) do if stalled or n>=2 then blocked[key]=true end end

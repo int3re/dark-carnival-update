@@ -109,7 +109,8 @@ function hb.muerta(hero, ctx, allow_fn)
 
 	-- 1) Pierce the Veil (physical immunity + massive magic attacks!)
 	local ult = hb.find_ab(hero, {"muerta_pierce_the_veil_dc","muerta_pierce_the_veil"}, allow_fn)
-	if ult and hb.ready_ok(hero,ult,ctx) and not hb.has_mod(hero,"modifier_muerta_pierce_the_veil_buff") then
+	if ult and not ctx.dodge_only and hb.ready_ok(hero,ult,ctx)
+		and not hb.has_mod(hero,"modifier_muerta_pierce_the_veil_buff") and not hb.has_mod(hero,"modifier_muerta_pierce_the_veil") then
 		local flight=fight.has_relic(hero,"veilwalkers_shroud")
 		local alive,heavy,finish,pressure,incoming=0,0,false,false,false
 		for _,u in ipairs(units) do

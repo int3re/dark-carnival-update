@@ -51,6 +51,7 @@ local ACTIVE_CHARGE_SCORE = {
 }
 
 local ACTIVE_BONUS_SCORE = {
+	item_treads_of_ermacor = 105, -- selected bonuses only, never extra charges
 	item_dagon_5 = 100, item_dagon_4 = 94, item_dagon_3 = 86,
 	item_shivas_guard = 96,
 	item_bloodthorn = 95,
@@ -314,9 +315,10 @@ function M.read_affix_manager(gm_ent)
 	return by_item,slotted,counts,ids
 end
 
-local function is_active_item(name, item_data)
+local function is_active_item(name, item_data, kind)
 	if not name or name == "" then return false end
-	if PASSIVE_ONLY_ITEMS[name] or name=="item_armlet" or name=="item_treads_of_ermacor"
+	if name=="item_treads_of_ermacor" then return kind=="active_bonus" end
+	if PASSIVE_ONLY_ITEMS[name] or name=="item_armlet"
 		or name=="item_dc_armlet" or name=="item_dc_radiance" then return false end
 	if ACTIVE_CHARGE_SCORE[name] or ACTIVE_BONUS_SCORE[name] then return true end
 	local d = item_data and item_data[name]
@@ -325,8 +327,8 @@ end
 
 -- Reject toggle-only and passive equipment even if the static catalogue
 -- lists the base item as active. Missing runtime flags retain its static fit.
-local function active_host(name,item,data)
-	if not is_active_item(name,data) then return false end
+local function active_host(name,item,data,kind)
+	if not is_active_item(name,data,kind) then return false end
 	if item and Ability.IsPassive then
 		local ok,passive=pcall(Ability.IsPassive,item)
 		if ok and passive then return false end
@@ -409,9 +411,9 @@ end
 -- Count only usable slots before buying a charge. Read the manager once
 -- per changed inventory, outside the shop's candidate loop.
 function M.free_sockets(hero,view,counts,by_item,ids,item_data)
-    if not hero then return 0,0,false,0 end
+    if not hero then return 0,0,false,0,0,0 end
     view=M.charge_grid(hero,counts,by_item,ids,view)
-    local empty,active,known,amplifier,sabre=0,0,true,0,0
+    local empty,active,known,amplifier,sabre,ermacor=0,0,true,0,0,0
     -- Zero sockets and a missing snapshot have different meanings.
     for slot=0,5 do
         local it=NPC.GetItemByIndex(hero,slot)
@@ -421,18 +423,20 @@ function M.free_sockets(hero,view,counts,by_item,ids,item_data)
         local slot=cell.slot
         local it=slot and slot>=0 and slot<=5 and NPC.GetItemByIndex(hero,slot)
         if it and M.socket_host(Ability.GetName(it)) then
-            local valid=active_host(Ability.GetName(it),it,item_data)
+            local name=Ability.GetName(it)
+            local valid=active_host(name,it,item_data)
+            local selected=name=="item_treads_of_ermacor" and active_host(name,it,item_data,"active_bonus")
             if sabre_space(Ability.GetName(it),cell,by_item and by_item[Entity.GetIndex(it)])>0 then sabre=1 end
             for _,sock in ipairs(cell.sockets or {}) do
                 if sock.empty then
                     empty=empty+1
-                    if valid then active=active+1 end
+                    if valid then active=active+1 elseif selected then ermacor=ermacor+1 end
                     if #cell.sockets>1 then amplifier=amplifier+1 end
                 end
             end
         end
     end
-    return empty,active,known,amplifier,sabre
+    return empty,active,known,amplifier,sabre,ermacor
 end
 
 local function socket_kind(sock, raw_aff)
@@ -443,7 +447,7 @@ local function socket_kind(sock, raw_aff)
 end
 
 -- Evaluate the placement score of putting `aug` (of `aug_kind`) into empty socket `(cell, sock)` of `item_name`.
-function M.score_socket(cell, sock, item_name, aug, aug_kind, cell_affixes, keep, ctx)
+function M.score_socket(cell, sock, item_name, aug, aug_kind, cell_affixes, keep, ctx, relic)
 	local socks = cell.sockets or {}
 	local ns = #socks
 	local sidx = sock.index or 0
@@ -467,6 +471,7 @@ function M.score_socket(cell, sock, item_name, aug, aug_kind, cell_affixes, keep
 	local adj_worth_sum = 0
 	local has_support_all = false
 	local has_adj_neighbor = false
+	local matching,foreign=0,0
 	local has_extra_charge = false
 	local adj_is_support = false
 
@@ -474,6 +479,11 @@ function M.score_socket(cell, sock, item_name, aug, aug_kind, cell_affixes, keep
 		if sk.index ~= sidx and (not sk.empty or (cell_affixes and cell_affixes[sk.index])) then
 			local raw_a = cell_affixes and cell_affixes[sk.index] or nil
 			local sk_kind = socket_kind(sk, raw_a)
+			if relic and sk_kind~="support_all" and sk_kind~="support_adjacent" then
+				if sk_kind~="curse" and (ctx.augment_relic(raw_a) or ctx.augment_relic(sk.ability))==relic then
+					matching=matching+1
+				else foreign=foreign+1 end
+			end
 			local is_adj = math.abs((sk.index or 0) - sidx) == 1
 			if sk_kind == "support_all" then
 				has_support_all = true
@@ -519,7 +529,7 @@ function M.score_socket(cell, sock, item_name, aug, aug_kind, cell_affixes, keep
 
 	-- 3) Item Active Bonus (+30..105% active values): MUST go on a scaling ACTIVE item!
 	if aug_kind == "active_bonus" then
-		if is_active_item(item_name, item_data) then
+		if is_active_item(item_name, item_data, aug_kind) then
 			local act_s = ACTIVE_BONUS_SCORE[item_name] or 52
 			sc = keep * 0.65 + act_s * 45
 		else
@@ -560,6 +570,12 @@ function M.score_socket(cell, sock, item_name, aug, aug_kind, cell_affixes, keep
 		return sc
 	end
 
+	-- Group souvenir rewards for later copying and amplification.
+	-- Never block placement when the only host is mixed.
+	if relic and equipped and ns>=3 and foreign==0 then
+		local data=item_data and item_data[item_name]
+		if data and (data.c or 0)>=3800 then sc=sc+800+1000*matching end
+	end
 	-- 7) Standard Hero Ability / Event Stat Augment:
 	--    Magnetize directly into sockets boosted by existing Adjacent / Universal Amplifiers!
 	if has_adj_neighbor then
@@ -584,6 +600,7 @@ end
 function M.best_socket(view, aug, raw_name, hero, ctx)
 	if not (view and view.cells and hero) then return nil end
 	local aug_kind = M.classify(aug, raw_name)
+	local relic=ctx.augment_relic and (ctx.augment_relic(raw_name) or ctx.augment_relic(aug and aug.ability))
 	local by_item = ctx.affix_by_item or {}
 	local sock_counts = ctx.sock_counts or {}
 	local bad_slots = ctx.bad_slots
@@ -611,7 +628,7 @@ function M.best_socket(view, aug, raw_name, hero, ctx)
 		local reserve=sabre_space(iname,cell,cell_affs)
 		local compatible=M.socket_host(iname)
 			and (reserve~=1 or aug_kind=="extra_charge")
-			and (not needs_active or active_host(iname,item,ctx.item_data) or (aug_kind=="extra_charge" and reserve>0))
+			and (not needs_active or active_host(iname,item,ctx.item_data,aug_kind) or (aug_kind=="extra_charge" and reserve>0))
 			and (not amplifier or (real_n_sk or #cell.sockets)>1)
 		local keep = (compatible and keep_fn) and keep_fn(iname, prof, v, aug) or 0
 		local equipped = (cell.slot or 9) <= 5
@@ -625,7 +642,7 @@ function M.best_socket(view, aug, raw_name, hero, ctx)
 				local mgr_occupied = cell_affs ~= nil and cell_affs[sidx] ~= nil
 				if sock.empty and not mgr_occupied then
 					if item and iname and not (bad_slots and bad_slots[sk_key]) then
-						local sc = M.score_socket(cell, sock, iname, aug, aug_kind, cell_affs, keep, ctx)
+						local sc = M.score_socket(cell, sock, iname, aug, aug_kind, cell_affs, keep, ctx, relic)
 						if equipped then
 							if sc > best_place_sc then
 								best_place_sc = sc
@@ -753,9 +770,11 @@ function M.board_summary(hero, view, ctx)
 				out.empty_eq = out.empty_eq + emp
 				out.filled_eq = out.filled_eq + fil
 
-				-- Best item for Ditto Duplicate: highest total non-curse augment power!
-				if fil > 0 and item_aug_w > out.best_dup_score then
-					out.best_dup_score = item_aug_w
+				-- Ditto chooses a random affix on the item. More filler
+				-- must not win solely because the sum is higher.
+				local copy_value=fil>0 and item_aug_w/fil or 0
+				if not unresolved and copy_value > out.best_dup_score then
+					out.best_dup_score = copy_value
 					out.best_dup_item = iname
 				end
 				-- Best item for AugmentSmith Fill: permanent core item with most empty sockets!

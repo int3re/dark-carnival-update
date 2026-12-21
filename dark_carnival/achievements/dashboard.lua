@@ -62,6 +62,7 @@ for _, old_w in ipairs({"Diff 5 Reminder", "Dump Achievements", "Farm Relics"}) 
 end
 
 local ui = {}
+PAGES.ach_ui=ui
 ui.souvenirs = ach_group:Find("Farm Souvenirs") or ach_group:Switch("Farm Souvenirs", false, "\u{f06b}")
 ui.souvenirs:ForceLocalization(S.souvenirs)
 ui.souvenirs:ToolTip(S.souvenirs_tip)

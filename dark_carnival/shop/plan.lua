@@ -184,7 +184,8 @@ B.card_option=card_option
 
 function B.scroll_fits(entry,state)
 	if not entry.needs_active then return true end
-	return state and ((state.charge_sockets or 0)>0 or (entry.extra_charge and (state.sabre_socket or 0)>0))
+	return state and ((state.charge_sockets or 0)>0 or (entry.extra_charge and (state.sabre_socket or 0)>0)
+		or (not entry.extra_charge and (state.ermacor_sockets or 0)>0))
 end
 
 function B.scroll_option(entry, prof, v, init_state)
@@ -266,10 +267,12 @@ function B.scroll_option(entry, prof, v, init_state)
 	-- augments only work in equipped items; pick the highest keep-score item
 	entry.apply = function(state,trial)
 		if entry.extra_charge and state and (state.sabre_socket or 0)>0 then state.sabre_socket=0
+		elseif kind=="active_bonus" and state and (state.ermacor_sockets or 0)>0 then state.ermacor_sockets=state.ermacor_sockets-1
 		elseif active and state then state.charge_sockets=math.max(0,(state.charge_sockets or 0)-1) end
 		if amplifier and state then state.amplifier_sockets=math.max(0,(state.amplifier_sockets or 0)-1) end
 		if state and (state.empty_sockets or 0) > 0 then
 			state.empty_sockets = state.empty_sockets - 1
+			if state.ermacor_sockets then state.ermacor_sockets=math.min(state.empty_sockets,state.ermacor_sockets) end
 			if state.charge_sockets then state.charge_sockets=math.min(state.empty_sockets,state.charge_sockets) end
 			if state.amplifier_sockets then state.amplifier_sockets=math.min(state.empty_sockets,state.amplifier_sockets) end
 		end
@@ -1842,7 +1845,7 @@ function socket_advice(view, prof, retry_hud)
 	return aug_lib.best_socket(view, view.placing, nil, hero, {
 		affix_by_item = by_item,
 		sock_counts = sock_counts,
-		keep_score = B.keep_score,
+		keep_score = B.keep_score, augment_relic=B.augment_relic,
 		eval_worth = augment_worth,
 		item_data = ITEM_DATA,
 		prof = prof,

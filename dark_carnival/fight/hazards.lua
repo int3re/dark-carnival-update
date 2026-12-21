@@ -117,7 +117,8 @@ local KV_ABILITIES = {
 	["dark_carnival_primal_beast_uproar"] = {t=1, sh="buff", dt="none"},
 	["dark_carnival_primal_spring"] = {t=1, sh="circle", dt="magic", ch=1, r=375, dur=4, dmin=100, dmax=100},
 	["dark_carnival_pugna_automaton_decrepify"] = {t=1, sh="buff", dt="magic", cp=2.5, dmax=345},
-	["dark_carnival_pugna_automaton_life_drain"] = {t=2, sh="circle", dt="magic", cp=0.2, ch=10, r=1200, dmin=86, dmax=120},
+	-- Unit target. The 1200 search radius is not a blast. Track actual tethers below.
+	["dark_carnival_pugna_automaton_life_drain"] = {t=2, sh="buff", dt="magic", cp=0.2, ch=10, dmin=86, dmax=120},
 	["dark_carnival_pugna_automaton_nether_blast"] = {t=2, sh="circle", dt="magic", cp=0.2, ch=2, dly=1.5, r=250, dmin=340, dmax=475},
 	["dark_carnival_pugna_automaton_nether_ward_swap"] = {t=2, sh="circle", dt="none", cp=0.1, ch=2.5, r=750},
 	["dark_carnival_pugna_automaton_summon_wards"] = {t=2, sh="circle", dt="none", cp=0.2, r=1400, d=1200, dur=60, dmin=88, dmax=123},
@@ -310,7 +311,6 @@ H.UNIT_GEOMETRY_KEYS = {
 	["dark_carnival_primal_beast_trample"] = {radius="effect_radius"},
 	["dark_carnival_primal_beast_uproar"] = {radius="radius"},
 	["dark_carnival_pugna_automaton_decrepify"] = {radius="wave_radius", speed="wave_speed"},
-	["dark_carnival_pugna_automaton_life_drain"] = {radius="target_search_radius"},
 	["dark_carnival_pugna_automaton_nether_blast"] = {radius="radius"},
 	["dark_carnival_pugna_automaton_nether_ward_swap"] = {radius="enemy_search_radius"},
 	["dark_carnival_pugna_automaton_summon_wards"] = {radius="radius"},
@@ -4322,7 +4322,7 @@ local function scan_casts_and_units(hero, t)
 							elseif not siphon and not (src and Entity.IsEntity(src) and Entity.IsAlive(src)) then
 								for i = 1, #npcs do
 									local un_n = safe_uname(npcs[i])
-									if un_n == "npc_dota_pugna_automaton" then src = npcs[i]; break end
+									if un_n == "npc_dota_pugna_automaton" or un_n == "npc_dota_dark_carnival_pugna_automaton" then src = npcs[i]; break end
 								end
 							end
 							if src and Entity.IsEntity(src) and Entity.IsAlive(src) then
@@ -4331,6 +4331,8 @@ local function scan_casts_and_units(hero, t)
 									local s_idx = Entity.GetIndex(src)
 									if siphon then
 										H.escape.siphon(active,src,s_idx,sp,t,false)
+									elseif H.can_interrupt_drain and H.can_interrupt_drain(hero,src,t) then
+										active["drain:" .. tostring(s_idx)] = nil
 									else
 										local is_ward = (safe_uname(src) == "npc_dota_pugna_nether_ward")
 										local id = "drain:" .. tostring(s_idx)

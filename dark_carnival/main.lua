@@ -51,6 +51,7 @@ return function(import)
 		add(profile, "combo", "shared/combo")
 		add(profile, "sniper", "shared/sniper")
 		add(profile, "helper", "shared/helpers")
+		add(profile, "quick_start", "modern/quickstart")
 		local suite = start(profile, "core/dispatch")
 		Log.Write("[DarkCarnival] " .. settings.DC_VERSION .. " loaded")
 		return suite

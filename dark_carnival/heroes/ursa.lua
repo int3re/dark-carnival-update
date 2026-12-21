@@ -35,10 +35,12 @@ end
 function hb.ursa(hero,ctx,allow_fn)
 	local hx,hy=origin(hero)
 	local count,elite=hb.contact(ctx,390,0.28)
-	local enr=hb.find_ab(hero,{"ursa_enrage"},allow_fn)
-	if enr and not hb.has_mod(hero,"modifier_ursa_enrage") and hb.ready_ok(hero,enr,ctx) then
+	local enr=hb.find_ab(hero,{"ursa_enrage_dc","ursa_enrage"},allow_fn)
+	if enr and not hb.has_mod(hero,"modifier_ursa_enrage") and not hb.has_mod(hero,"modifier_ursa_enrage_dc") and hb.ready_ok(hero,enr,ctx) then
 		local paws=fight.has_relic(hero,"rampage_paws")
-		if (ctx.hp<0.54 and hb.enemies_in(ctx.units,hx,hy,450)>=1)
+		local pressured=ctx.hp<=0.72 and count>0 and hb.contact(ctx,520,0.22)>=3
+			and not (ctx.exit_rush or ctx.dodge_only or ctx.dodge_pending)
+		if pressured or (ctx.hp<0.54 and hb.enemies_in(ctx.units,hx,hy,450)>=1)
 			or (not ctx.kiting and not ctx.dodge_pending and ((paws and (count>=3 or elite)) or (ctx.big and count>=2))) then
 			return hb.cast_nt(enr,ctx)
 		end
@@ -46,7 +48,7 @@ function hb.ursa(hero,ctx,allow_fn)
 	if ctx.kiting or ctx.dodge_only or ctx.dodge_pending or ctx.exit_rush then return false end
 	local fs=hb.find_ab(hero,{"ursa_fury_swipes_dc","ursa_fury_swipes"},allow_fn)
 	if fs and fight.has_relic(hero,"bear_scouts_sash") and hb.ready_ok(hero,fs,ctx)
-		and (has(hb.ab_beh(fs),B_NO_TARGET) or has(hb.ab_beh(fs),B_PASSIVE)) and NPC.GetMana(hero)>=50 then
+		and has(hb.ab_beh(fs),B_NO_TARGET) and not has(hb.ab_beh(fs),B_PASSIVE) and NPC.GetMana(hero)>=50 then
 		local n,big=hb.contact(ctx,820,0.42)
 		if n>=2 or big then return hb.cast_nt(fs,ctx) end
 	end
@@ -58,7 +60,21 @@ function hb.ursa(hero,ctx,allow_fn)
 	end
 	local op=hb.find_ab(hero,{"ursa_overpower"},allow_fn)
 	if op and hb.ready_ok(hero,op,ctx) and not hb.has_mod(hero,"modifier_ursa_overpower")
-		and hb.contact(ctx,420,0.35)>=1 then return hb.cast_nt(op,ctx) end
+		and not hb.has_mod(hero,"modifier_ursa_overpower_dc") then
+		-- Wind up on approach. Do not spend the buff on a retreating pack.
+		local close=hb.contact(ctx,420,0.35)>0
+		if not close and hb.contact(ctx,900,0)>0 then
+			for _,u in ipairs(ctx.units) do
+				if fight.can_strike(hero,u,0) then close=true;break end
+				if fight.volley_target(u,true) then
+					local d=scope.dist(hx,hy,u.x,u.y)
+					local soon=scope.dist(hx,hy,u.x+(u.vx or 0)*0.8,u.y+(u.vy or 0)*0.8)
+					if d<=900 and soon<d-80 and soon<=570 then close=true;break end
+				end
+			end
+		end
+		if close then return hb.cast_nt(op,ctx) end
+	end
 	if able and count>0 and not fight.has_relic(hero,"dirty_claws") then return shock(hero,ctx,es,hx,hy) end
 	return false
 end

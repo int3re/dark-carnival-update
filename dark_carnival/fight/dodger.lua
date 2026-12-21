@@ -54,9 +54,10 @@ local BKB_MODS = {
 }
 local ETHEREAL_MODS = {
 	"modifier_ghost_state", "modifier_item_ethereal_blade_ethereal",
+	"modifier_muerta_pierce_the_veil_buff", "modifier_muerta_pierce_the_veil",
 }
 local UNKILLABLE_MODS = {
-	"modifier_dazzle_shallow_grave", "modifier_troll_warlord_battle_trance",
+	"modifier_dazzle_shallow_grave", "modifier_dazzle_shallow_grave_dc", "modifier_troll_warlord_battle_trance",
 }
 local SUSTAIN_MODS = {
 	"modifier_item_satanic_unholy", "modifier_item_bloodstone_active",
@@ -2334,6 +2335,14 @@ local function find_best_escape(hero, hpos, def, q, filter_fn, ctx, spot_sz)
 			local rank = strictly_safe and 3 or (seg.outside_safe and 0 or (seg.end_danger > 0 and 1 or 2))
 			local reach_w = radial and 750 or (spot_sz and q.danger <= 0) and 150 or (is_tether_break and 320 or ((is_wheel or has_wheels) and 520 or (multi_whip and 950 or 1850)))
 			local sc = bonus + roshan_bonus - t_reach*reach_w - seg.exposure*2000
+			-- During the initial windup favour a sidestep around Lich.
+			-- Once a ball exists its actual travel and bounces take over.
+			if strictly_safe and not pull and dist>10 and q.primary and q.primary.chain_frost
+				and q.primary.layer=="cast" and not (ctx and (ctx.manual_play or ctx.exit_run or ctx.rush_door)) then
+				local rx,ry=hx-q.primary.x,hy-q.primary.y
+				local radius=math.sqrt(rx*rx+ry*ry)
+				if radius>150 then sc=sc-180*math.abs(rx*dx+ry*dy)/(radius*dist) end
+			end
 			if strictly_safe and pull and dist>10 and def.bkb_rem<pull_in+0.14 then
 				-- Compare only the progress actually possible before control.
 				local f=math.min(1,math.max(0,pull_in-ft-w_lag)*ms/dist)

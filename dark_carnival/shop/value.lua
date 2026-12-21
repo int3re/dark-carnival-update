@@ -1380,6 +1380,10 @@ B.TOGGLE_ONLY_ACT = {
 	item_radiance = true,
 }
 
+function B.active_affix(name,id)
+	return not B.TOGGLE_ONLY_ACT[name] or (name=="item_treads_of_ermacor" and id:find("active_bonus",1,true)~=nil)
+end
+
 -- Long-term value of keeping an equipped item (for augment socketing & backpack swaps)
 function B.keep_score(name, prof, v, aug)
 	if not name or (B.is_banned_item and B.is_banned_item(name, v) or B.NEVER_BUY[name]) then return 0 end
@@ -1420,7 +1424,7 @@ function B.keep_score(name, prof, v, aug)
 		elseif id:find("active_bonus", 1, true) or id:find("extra_charge", 1, true) then
 			local d = ITEM_DATA[name]
 			if name=="item_echo_sabre" and id:find("extra_charge",1,true) and B.kunkka_sabre() then score=score+7500
-			elseif d and d.act and not B.TOGGLE_ONLY_ACT[name] then score = score + (ef or 0) * 0.7 + 1200 else score = score * 0.25 end
+			elseif d and d.act and B.active_affix(name,id) then score = score + (ef or 0) * 0.7 + 1200 else score = score * 0.25 end
 		elseif v and v.augments then
 			local matched = STATS.match_augment(v, aug.ability, aug.lines or {})
 			local arow = matched and v.augments[matched]
@@ -1573,13 +1577,13 @@ local function augment_worth(aug, host, prof, v, state)
 		local host_data = host and ITEM_DATA[host]
 		local best_ef, has_act = 0, false
 		if host then
-			if not (host_data and host_data.act and not B.TOGGLE_ONLY_ACT[host]) then aug.fit = "bad"; return 0, false, false end
+			if not (host_data and host_data.act and B.active_affix(host,id)) then aug.fit = "bad"; return 0, false, false end
 			local _, _, effect = item_worth(host, prof)
 			best_ef, has_act = effect or 0, true
 		elseif state and state.equipped then
 			for _, e in ipairs(state.equipped) do
 				local ed = ITEM_DATA[e.name]
-				if ed and ed.act and not B.TOGGLE_ONLY_ACT[e.name] and e.cost >= 1800 then
+				if ed and ed.act and B.active_affix(e.name,id) and e.cost >= 1800 then
 					local _, _, ef = item_worth(e.name, prof, 0, e.cost)
 					if ef and ef > best_ef then best_ef, has_act = ef, true end
 				end
@@ -2043,19 +2047,21 @@ local function inventory_state(prof, v, need_sockets)
 		local gm=B.game_mode()
 		local esig = (B.inv_signature and B.inv_signature() or "") .. "@" .. tostring(B.socket_changed_at or 0)
 		if B._emp_sock_sig == esig and B._emp_sock_val ~= nil and B._emp_charge~=nil and os.clock()<(B._emp_until or 0) then
+			state.ermacor_sockets=B._emp_ermacor
 			state.empty_sockets,state.charge_sockets,state.sabre_socket=B._emp_sock_val,B._emp_charge,B._emp_sabre
 			state.sockets_known,state.amplifier_sockets=B._emp_known,B._emp_amplifier
 		else
 			local gview=B.read_grid(true)
 			local aug=B.AUG or use("assets.dc_augments")
 			local by,_,counts,ids=aug.read_affix_manager(gm)
-			local emp,charge,known,amplifier,sabre=aug.free_sockets(hero,gview,counts,by,ids,ITEM_DATA)
+			local emp,charge,known,amplifier,sabre,ermacor=aug.free_sockets(hero,gview,counts,by,ids,ITEM_DATA)
 			B.run_vector(by)
 			-- Never memoize a missing panel while Panorama is still opening.
 			B._emp_sock_sig=known and esig or nil
 			B._emp_until,B._emp_known=os.clock()+1.5,known
 			B._emp_sock_val,B._emp_charge=emp,charge
 			B._emp_sabre,state.sabre_socket=sabre,sabre
+			B._emp_ermacor,state.ermacor_sockets=ermacor,ermacor
 			B._emp_amplifier,state.amplifier_sockets=amplifier,amplifier
 			state.empty_sockets,state.charge_sockets,state.sockets_known=emp,charge,known
 		end

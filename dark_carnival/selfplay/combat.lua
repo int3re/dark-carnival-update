@@ -190,6 +190,7 @@ function spot.boss_live_state(npc, name, t_now)
 			if not active and ok_ch and ich then active = true end
 			if active then
 				local ok_nm, anm = pcall(Ability.GetName, ab)
+				if ok_ch and ich and anm=="dark_carnival_pugna_automaton_life_drain" then st.life_drain=true end
 				local spec = ok_nm and anm and dc[anm] or nil
 				if spec and (not ich or spec.channel or ip) then
 					if spec.r > st.cast_r then
@@ -2862,6 +2863,30 @@ local function hold_in_range(hero,t,frontline)
 	return true
 end
 
+-- Direct Life Drain can be interrupted with 2000 damage. Only commit
+-- when the team can count on an immediate hit, never chase the caster.
+function spot.can_interrupt_drain(hero,src,t)
+	local name=NPC.GetUnitName(src)
+	if name~="npc_dota_pugna_automaton" and name~="npc_dota_dark_carnival_pugna_automaton" then return false end
+	if not run.on or not ui.fight:Get() or run.in_airlock or run.survive_boss or run.minigame
+		or not (wants("DefeatBoss") or run.encounter=="combat_4_pugna_automaton")
+		or t<(run.manual_until or 0) or t<(run.external_until or 0) or hp_frac(hero)<0.55
+		or NPC.IsStunned(hero) or fight.busy(hero) or Entity.IsSameTeam(hero,src)
+		or Entity.IsDormant(src) or (NPC.IsVisible and not NPC.IsVisible(src))
+		or not spot.boss_live_state(src,name,t).life_drain then return false end
+	local p,q=Entity.GetAbsOrigin(hero),Entity.GetAbsOrigin(src)
+	return p and q and fight.can_strike(hero,{npc=src,name=name,x=q.x,y=q.y},0)
+		and clear_line(p,q)
+end
+use("assets.dc_hazard").can_interrupt_drain=spot.can_interrupt_drain
+
+function spot.drain_target(hero,units,t)
+	for _,u in ipairs(units) do
+		if u.boss_state and u.boss_state.life_drain and fight.can_strike(hero,u,0.12)
+			and spot.can_interrupt_drain(hero,u.npc,t) then return u end
+	end
+end
+
 -- Warcry shields take hits. Prefer contact, then a short intercept with
 -- enough hysteresis to keep the same target as adjacent shields rotate.
 -- Prefer a ward already in reach over chasing a different one. Preserve
@@ -3789,7 +3814,10 @@ function combat_step(hero, units, goal, pull, anchor, goal_final, exit_rush, doo
 	local wave_ok=not (exit_rush or door_left or run.guard_zone or run.minigame or fight.brawl
 		or wants("DefeatBoss") or spot.active or shared.dc_spotlight_active or shared.dc_dodger_pending)
 	local wave=wave_ok and not (goal and (pull or 0)>=1.4)
-	local finish=wave and spot.elite_finish(hero,units,pos,range)
+	local drain=(wants("DefeatBoss") or run.encounter=="combat_4_pugna_automaton")
+		and not (exit_rush or door_left or goal or run.guard_zone or fight.brawl or shared.dc_dodger_pending)
+		and spot.drain_target(hero,units,t)
+	local finish=drain or (wave and spot.elite_finish(hero,units,pos,range))
 	local shot_time=wave and not (run.swing or run._is_bex or run.cleave or run.snap_physical or run._is_sniper
 		or run.priority or run.survive_boss) and t or nil
 	local team_focus=finish or (not fight.brawl and TEAM.priority_target(units,shot_time))
@@ -3878,8 +3906,8 @@ function combat_step(hero, units, goal, pull, anchor, goal_final, exit_rush, doo
 		if swinging then return true end
 		if ready and start_swing(hero,finish.npc,t,attack_point(hero),units,false,true) then
 			run.breakout=nil
-			set_task("fight","finish_elite")
-			log("elite finish",finish.name,"hp",Entity.GetHealth(finish.npc),"d",math.floor(fight.dist(hx,hy,finish.x,finish.y)))
+			set_task("fight",drain and "interrupt_drain" or "finish_elite")
+			log(drain and "interrupt drain" or "elite finish",finish.name,"hp",Entity.GetHealth(finish.npc),"d",math.floor(fight.dist(hx,hy,finish.x,finish.y)))
 			return true
 		end
 	end
@@ -4072,7 +4100,7 @@ function combat_step(hero, units, goal, pull, anchor, goal_final, exit_rush, doo
 		end
 	end
 	local shield, shield_in
-	if not (exit_rush or goal or fight.brawl or door_left or run.guard_zone or is_tethered or trapped
+	if not (drain or exit_rush or goal or fight.brawl or door_left or run.guard_zone or is_tethered or trapped
 		or run.survive_boss or spot.active or shared.dc_spotlight_active or shared.dc_dodger_pending
 		or (run.flee_lock and t<run.flee_lock.t) or (target and (target.prio_destroy or 0)>1380))
 		and hp>=0.40 and t>=(shared.dodge_until or 0)

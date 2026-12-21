@@ -41,6 +41,7 @@ menu:ForceLocalization(language_code == "ru" and "Ручное комбо" or "M
 pcall(menu.Label, menu, language_code == "ru" and "Удержание клавиши приостанавливает бота" or "Hold key in fight (pauses Self-Play while held)", "\u{f05a}")
 
 local ui = {}
+PAGES.combo_ui=ui
 ui.enable = menu:Find("Enable") or menu:Switch("Enable", true, "\u{f0e7}")
 ui.enable:ForceLocalization(S.enable)
 ui.enable:ToolTip(S.enable_tip)
@@ -54,7 +55,7 @@ function shared.combo_held()
 		combo_blocked = false
 		return false
 	end
-	if shared.input_captured() then combo_blocked = true end
+	if shared.input_captured() or (shared.native_minigame and shared.native_minigame()) then combo_blocked = true end
 	return not combo_blocked
 end
 

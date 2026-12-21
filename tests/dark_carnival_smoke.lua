@@ -3422,6 +3422,36 @@ local function shopChecks3898()
     local snapshot=os.getenv("DC_META_TEST")
     dofile("tests/battlepass_shop.lua")(s,B,hero,sh,reset,ability,snapshot and read_text(snapshot))
     if snapshot then return end
+    do
+        local aug=s.use("assets.dc_augments")
+        local boots,crit=ability("item_treads_of_ermacor",{behavior=B_NO_TARGET}),ability("item_greater_crit")
+        local b,c=Entity.GetIndex(boots),Entity.GetIndex(crit)
+        hero.items={[0]=boots,[1]=crit}
+        local counts,ctx={[b]=3,[c]=3},{item_data=s.ITEM_DATA,augment_relic=B.augment_relic}
+        local view=aug.charge_grid(hero,counts,{},{})
+        local active,charge=prefix.."item_active_bonus",prefix.."item_extra_charge"
+        assert(aug.best_socket(view,nil,active,hero,ctx).target.iname==boots.name)
+        assert(aug.best_socket(view,nil,charge,hero,ctx).kind=="keep")
+        assert(aug.best_socket(view,nil,prefix.."item_stat_bonus",hero,ctx).target.iname==crit.name)
+        local _,normal,_,_,_,selected=aug.free_sockets(hero,nil,counts,{},{},s.ITEM_DATA)
+        assert(normal==0 and selected==3)
+        local bag={equipped={{name=boots.name,cost=5400}},counts={},empty_sockets=1,ermacor_sockets=1,money=3000}
+        local option=B.scroll_option({kind="scroll",price=500,aug={rarity=3,ability=active,lines={}}},s.hero_profile({}),{},bag)
+        assert(B.scroll_fits(option,bag) and not B.scroll_fits({needs_active=true,extra_charge=true},bag))
+        assert(option.worth(bag)>0,"no active value for Ermacor")
+        option.apply(bag)
+        assert(not B.scroll_fits(option,bag))
+        local gem=prefix.."relic_training_scope_captain_agility_gain"
+        assert(B.augment_relic(gem)=="training_scope")
+        local mixed=aug.charge_grid(hero,counts,{[c]={[0]=gem},[b]={[0]=active}},{})
+        assert(aug.best_socket(mixed,nil,gem,hero,ctx).target.iname==crit.name,"split souvenir pair")
+        local blocked=aug.charge_grid(hero,{[b]=1,[c]=1},{[c]={[0]=gem}},{})
+        assert(aug.best_socket(blocked,nil,gem,hero,ctx).target.iname==boots.name,"held loose souvenir forever")
+        local board=aug.charge_grid(hero,counts,{[c]={[0]=gem},[b]={[0]=gem,[1]=active}},{})
+        ctx.eval_worth=function(a) return a.ability==gem and 1500 or 100 end
+        assert(aug.board_summary(hero,board,ctx).best_dup_item==crit.name,"random duplicate diluted by filler")
+        reset()
+    end
     do -- Opt-in shop rules. Test both switches without changing the saved build.
         local ui,shop,aug=s.ui,s.shop,s.use("assets.dc_augments")
         assert(not ui.kunkka_sabre:Get() and ui.roll_payment:Get()==2)
@@ -6812,6 +6842,18 @@ local function dodgeChecks3896()
         assert(not D.lethal_impact(ally,3),"expired barrier returned previously absorbed damage")
         shield=100
         assert(D.lethal_impact(ally,3)==hits[2].tti,"partial absorption lost remaining damage")
+        local veil="modifier_muerta_pierce_the_veil_buff"
+        ally.name,ally.hp,ally.mods,ally.mod_list="npc_dota_hero_muerta",50,{[veil]=true},{{name=veil}}
+        shield=0
+        local old=H.imminent_hits
+        local hit={h={dt="phys"},tti=0.15,damage=600}
+        H.imminent_hits=function() return {hit} end
+        assert(not D.lethal_impact(ally,3),"physical damage during Veil")
+        hit.tti=0.9
+        assert(D.lethal_impact(ally,3),"Veil expired before impact")
+        hit.h.dt,hit.tti="magic",0.15
+        assert(D.lethal_impact(ally,3),"Veil blocked magic")
+        H.imminent_hits=old
         NPC.GetBarriers,NPC.GetMagicalArmorValue,Modifier.GetName,Modifier.GetDieTime=bars,res,name,die
     end
     do
@@ -6997,6 +7039,18 @@ local function heroChecks3896()
     Ability.CastPosition=function(a,p) used,where=a,p end
     Ability.CastTarget=function(a,u) used,who=a,u end
     do
+        do
+            local grave=ability("dazzle_shallow_grave_dc",{behavior=B_UNIT})
+            local promise=ability("oracle_false_promise_dc",{behavior=B_UNIT})
+            equip("dazzle",grave)
+            local target=npc("npc_dota_hero_axe",2,100,0)
+            target.mods.modifier_oracle_false_promise_timer_dc=true
+            assert(not api.rd.cast_spell_on(hero,grave,target,nil,100,"dc_selfplay",false),"Grave overlapped Promise")
+            target.mods={modifier_dazzle_shallow_grave=true}
+            assert(not api.rd.cast_spell_on(hero,promise,target,nil,100,"dc_selfplay",false),"Promise overlapped Grave")
+            target.mods={}
+            assert(api.rd.cast_spell_on(hero,grave,target,nil,100,"dc_selfplay",false),"legitimate save blocked")
+        end
         local q=ability("kunkka_tidebringer",{hidden=true})
         local w=ability("kunkka_tidebringer_dc",{behavior=B_UNIT})
         equip("kunkka",q,w)
@@ -7104,6 +7158,44 @@ local function heroChecks3896()
         assert(sent==1,"missing unified summon order")
         Entity.GetOwner,f.world,Player.AttackTarget,Entity.IsControllableByPlayer=own,all,attack,ctrl
         local invoke=ability("invoker_invoke",{mana_cost=35})
+        do
+            local buff=ability("invoker_alacrity",{behavior=B_UNIT,range=650})
+            equip("invoker",q,w,e,buff,ability("invoker_empty2"))
+            local list=f.heroes
+            local carry=npc("npc_dota_hero_sniper",2,250,0,{damage=hero.damage*3,attack_range=650})
+            local far=npc("npc_dota_hero_troll_warlord",2,980,0,{damage=hero.damage*8})
+            f.heroes=function() return {far,hero,carry} end
+            f.invoker_step(hero,ctx)
+            assert(used==buff and who==carry,"Alacrity ignored nearby carry")
+            f.heroes=list
+            local rock=ability("invoker_chaos_meteor_dc",{behavior=B_POINT,range=800,cast_point=0.05})
+            equip("invoker",q,w,e,rock,ability("invoker_empty2"))
+            local die,read=Modifier.GetDieTime,NPC.GetModifier
+            local lifted=unit(520,2000)
+            local battle=context(lifted)
+            NPC.GetModifier=function(n,key)
+                if n==lifted.npc and key=="modifier_invoker_tornado_dc" then return {die=world.t+2.6} end
+                return read(n,key)
+            end
+            Modifier.GetDieTime=function(m) return m.die end
+            f.invoker_step(hero,battle)
+            assert(used~=rock,"Meteor would land before Tornado ended")
+            local second=unit(360,2200)
+            second.y=325
+            second.npc.pos=Vector(360,325,128)
+            battle.units={lifted,second}
+            world.t=world.t+0.6
+            f.invoker_step(hero,battle)
+            assert(used==rock and where.y>100,"lifted unit blocked or stole another meteor")
+            battle.units={lifted}
+            used,where=nil,nil
+            world.t=world.t+24
+            world.t=world.t+1.6
+            Modifier.GetDieTime=function() return world.t+0.9 end
+            f.invoker_step(hero,battle)
+            assert(used==rock and where.x<520 and where.x>300,"failed to roll meteor through landing target")
+            Modifier.GetDieTime,NPC.GetModifier=die,read
+        end
         local meteor=ability("invoker_chaos_meteor",{mana_cost=130,hidden=true})
         equip("invoker",q,w,e,ability("invoker_empty1"),ability("invoker_empty2"),invoke,meteor)
         local function only_meteor(name) return name=="invoker_chaos_meteor" end
@@ -7216,6 +7308,15 @@ local function shopChecks3896()
         assert(B.scroll_receipt({},incoming,wanted)==17)
         incoming[18]=prefix.."lina_dragon_slave_damage"
         assert(not B.scroll_receipt({},incoming,wanted),"shop: ambiguous affix chosen by hash order")
+        local mine={[17]=true,[18]=true}
+        wanted.lines={"<b>Урон</b> +120"}
+        assert(B.scroll_receipt({},incoming,wanted,mine)==18,"RU damage variant")
+        assert(not B.scroll_receipt({},incoming,wanted),"text alone cannot establish ownership")
+        wanted.lines={"Width +90"}
+        assert(B.scroll_receipt({},incoming,wanted,mine)==17,"EN width variant")
+        wanted.lines={"Width +90","Damage +120"}
+        assert(not B.scroll_receipt({},incoming,wanted,mine),"ambiguous dual stat")
+        wanted.lines=nil
         assert(B.scroll_receipt({[17]=true},incoming,wanted)==18)
         assert(B.scroll_receipt({},incoming,{ability="dark_carnival_affix_item_active_bonus"})==16)
         local old=Engine.RunScript
@@ -10785,6 +10886,17 @@ local function regressions3885()
     end
     do
         local D=play.use("assets.dc_dodger")
+        do
+            local crate=npc("npc_dota_crate",3,150,0)
+            local vase=npc("npc_dota_vase",3,220,0)
+            local old=NPC.IsWaitingToSpawn
+            NPC.IsWaitingToSpawn=function(a) return a==crate end
+            assert(not play.interact.chest_available(crate,crate.name,hero))
+            assert(play.interact.chest_available(vase,vase.name,hero))
+            vase.mods.modifier_dark_carnival_teleport_then_delete=true
+            assert(not play.interact.resource_crate(hero,vase,vase.name))
+            NPC.IsWaitingToSpawn=old
+        end
         local fan={bubble_lane=true,sh="cone",x=0,y=0,fx=1,fy=0,r=700,sweep_pad=110,ang=math.rad(15)}
         for _,origin in ipairs({{200,0},{550,80},{50,-20},{-25,0}}) do
             local sides={}
@@ -10887,6 +10999,24 @@ local function regressions3885()
         hero.hp=405
         assert(not retreat({mob(-120,0,100),mob(-90,-50,125)},3),"jumped out to hit an empty area")
         hero.hp=1000
+        do
+            local rage=ability("ursa_enrage")
+            equip("ursa",rage)
+            relic()
+            assert(step(pack,{hp=0.68})==rage,"Ursa waited for critical HP in a pack")
+            assert(not step({pack[1]},{hp=0.68}),"Enrage wasted on one creep")
+            assert(not step(pack,{hp=0.68,dodge_pending=true}),"early rage stole a dodge")
+            hero.mods.modifier_ursa_enrage_dc=true
+            assert(not step(pack,{hp=0.68}),"double Enrage")
+            relic()
+            local op=ability("ursa_overpower")
+            equip("ursa",op)
+            local runner=mob(680,0)
+            runner.vx=240
+            assert(not step({runner}),"wasted Overpower on fleeing target")
+            runner.vx=-240
+            assert(step({runner})==op,"missed approaching target")
+        end
         local bear=ability("ursa_fury_swipes_dc",{behavior=B_PASSIVE})
         local jump=ability("ursa_earthshock",{specials={shock_radius=385,hop_distance=250,hop_duration=0.25}})
         equip("ursa",bear)
@@ -14033,6 +14163,7 @@ local function regressions3870()
         -- An animation can end before the ball is visible. Don't turn back
         -- after the first 100 ms of a successful sidestep.
         assert(D.chain_exit and D.edge and D.edge.chain,"missing accepted Chain Frost step")
+        assert(math.abs(D.edge.ty)>math.abs(D.edge.tx),"walked down the initial Chain Frost lane")
         H.on_unit_animation_end({unit=lich})
         local ctx={diff=5,items=false,encounter="combat_9_lich_automaton"}
         local move=Enum.UnitOrder.DOTA_UNIT_ORDER_MOVE_TO_POSITION
@@ -14104,6 +14235,43 @@ local function regressions3870()
         Modifier.GetDieTime,hero.mod_list=die,nil
         H.reset();D.reset()
         assert(not H.lich_channel_unsafe(hero,world.t),"fresh room should clear volley and pull")
+        do
+            local room=run.encounter
+            run.encounter="combat_4_pugna_automaton"
+            local boss=unit("npc_dota_pugna_automaton",240,8200)
+            local drain=ability("dark_carnival_pugna_automaton_life_drain",{phase=true,cast_point=0.2})
+            local old,health,here,fighting=Ability.IsChannelling,hero.hp,hero.pos,play.ui.fight:Get()
+            hero.pos,hero.hp=Vector(0,0,128),hero.max_hp
+            play.ui.fight:Set(true)
+            boss.npc.abilities={[0]=drain,[drain.name]=drain}
+            NPCs.InRadius=function() return {boss.npc} end
+            Ability.IsChannelling=function(ab) return ab==drain end
+            local function scan(caster)
+                hero.mod_list=caster and {{name="modifier_pugna_life_drain",caster=caster}} or {}
+                H.reset();world.t=world.t+0.20;H.tick(hero)
+                for _,h in ipairs(H.active_list()) do
+                    if h.ability_name==drain.name then return h end
+                end
+            end
+            assert(not scan(),"Pugna search radius triggered a fake area attack")
+            drain.phase=false
+            boss.boss_state=play.spot.boss_live_state(boss.npc,boss.name,world.t)
+            assert(play.spot.drain_target(hero,{boss},world.t)==boss,"missed direct drain interrupt")
+            assert(not scan(boss.npc),"abandoned reachable Pugna")
+            hero.hp=hero.max_hp*0.25
+            assert(scan(boss.npc).break_tether,"low HP must break drain")
+            hero.hp=hero.max_hp
+            play.ui.fight:Set(false)
+            assert(scan(boss.npc).break_tether,"forced a damage race with combat disabled")
+            play.ui.fight:Set(true)
+            assert(scan(npc("npc_dota_pugna_nether_ward",3,100,0)).break_tether,"ward treated as boss")
+            boss.npc.pos=Vector(950,0,128)
+            assert(scan(boss.npc).break_tether,"chased a distant Pugna")
+            Ability.IsChannelling,hero.hp,hero.pos,hero.mod_list=old,health,here,nil
+            play.ui.fight:Set(fighting)
+            run.encounter=room
+            H.reset();D.reset()
+        end
         NPCs.InRadius=function() return {} end
         H.on_particle_create({index=17001,fullName="particles/primal_beast_rock_throw_arc.vpcf"})
         H.on_particle_update({index=17001,controlPoint=0,position=Vector(-1210,0,128)})
@@ -20331,6 +20499,12 @@ local function regressions3841()
     auto:Set(false)
     assert(not native:Get() and reveal:Get())
     local status=get("Box backup status")
+    prize(life,3,1)
+    step(1)
+    assert(status.text=="Boxes · Umbrella" and not sh.mbox and #opened==0 and scans==0,
+        "4.2.0: backup interfered while Umbrella owned boxes")
+    api.play.ui.native_games:Set(false)
+    backup:Set(true)
     assert(status:Visible() and status.text=="Backup · opening only")
     prize(life,3,1)
     prize(gold,0,0.7)
@@ -24301,6 +24475,10 @@ local function regressions389()
     hero.mods.modifier_dark_carnival_rolling_globe_on_ball=true
     g.center=Vector(0,0,128)
     hero.pos=Vector(740,0,128)
+    hero.move_to=nil
+    assert(play.ui.native_games:Get() and play.sideshow_step(hero,"globe") and not g.pilot
+        and helper:Get() and not hero.move_to,"Umbrella must keep globe controls")
+    play.ui.native_games:Set(false)
      assert(play.sideshow_step(hero,"globe") and g.pilot and not helper:Get()
          and hero.move_to and hero.move_to.x<740,"globe: no steering order on mount")
      side.release_globe()
@@ -24759,6 +24937,125 @@ local function regressions386()
 end
 
 local function regressions382()
+    for _,ru in ipairs({false,true}) do
+        language_ru=ru
+        widgets,orders,commands,config,requests={},{},{},{},{}
+        world.in_game,world.level,world.hud,world.t=true,"camp",nil,4600
+        local gs=Enum.GameState
+        world.state=gs.DOTA_GAMERULES_STATE_GAME_IN_PROGRESS
+        build_match()
+        local prefix="Miscellaneous/Other/Dark Carnival/"
+        local master=group_of(prefix.."Main/General"):Switch("Enable Dark Carnival",false)
+        local shop=group_of(prefix.."Main/Meta"):Switch("Shop Recommendations",true)
+        local arm=group_of("Miscellaneous/In Game/Armlet Abuse/Main/Armlet Abuse"):Switch("Enable",true)
+        local picker=group_of("Miscellaneous/Other/Auto Pick/Auto Pick & Ban/Auto Pick"):Switch("Enable",true)
+        local accept=group_of("Miscellaneous/Other/Match Accept/Main/Auto Accept"):Switch("Enable",false)
+        local games={}
+        for i,id in ipairs({"Cannonball Auto Fire","Collect Unicycle Race Rewards","Mystery Boxes Auto Open",
+            "Mystery Boxes Reveal","Rolling Globe Helper","Tightrope Helper","Unicycle Race Helper"}) do
+            games[i]=group_of(prefix..(i%2==1 and "Main" or "").."/Minigames Helpers"):Switch(id,i==4)
+        end
+        local suite,api=inspected_session()
+        local play,run=api.play,api.match
+        local p=play.use("assets.dc_menu")
+        local bot,pick=p.bot_ui,p.pick_ui
+        local function item(id) return assert(p.start:Find(id),id) end
+        local function press(id)
+            local w=item(id)
+            w.callbacks[#w.callbacks](w)
+            assert(bot.key:Get()==Enum.ButtonCode.KEY_F8 and p.combo_ui.key:Get()==Enum.ButtonCode.KEY_F7)
+            assert(not accept:Get(),"quick start changed auto accept")
+        end
+        bot.key:Set(Enum.ButtonCode.KEY_F8)
+        p.combo_ui.key:Set(Enum.ButtonCode.KEY_F7)
+        p.shop_ui.build_mode:Set(5)
+        bot.native_games:Set(false)
+        p.setup:Set(false)
+        pick.auto_pick:Set(true)
+        pick.ready:Set(true)
+        world.state=gs.DOTA_GAMERULES_STATE_HERO_SELECTION
+        press("Normal run")
+        assert(bot.enable:Get() and bot.native_games:Get() and bot.sideshows:Get() and not pick.auto_pick:Get()
+            and not pick.ready:Get() and p.shop_ui.build_mode:Get()==1 and p.shop_ui.enable:Get(),item("Start tip").text)
+        assert(not picker:Get() and arm:Get() and shop:Get() and not master:Get())
+        local keys=item("Current binds").text
+        assert(keys:find("F8") and keys:find("F7"),keys)
+        bot.key.Buttons=function() return Enum.ButtonCode.KEY_F8,Enum.ButtonCode.KEY_SPACE end
+        press("Normal run")
+        assert(item("Current binds").text:find("F8+SPACE",1,true),"second key lost")
+        world.state=gs.DOTA_GAMERULES_STATE_GAME_IN_PROGRESS
+        run.armed,run.on=true,true
+        p.refresh_setup()
+        assert(picker:Get() and not arm:Get() and not shop:Get() and master:Get())
+        games[2].value="preserve"
+        bot.items:Set(false)
+        p.refresh_setup()
+        assert(arm:Get() and games[2]:Get()=="preserve")
+        games[2].value=false
+        bot.items:Set(true)
+        p.refresh_setup()
+        for _,w in ipairs(games) do assert(w:Get(),w.path) end
+        run.on=false
+        p.refresh_setup()
+        assert(arm:Get() and shop:Get() and not master:Get())
+        for i,w in ipairs(games) do assert(w:Get()==(i==4),w.path) end
+        run.on=true
+        for goal=0,3 do
+            item("Collection goal"):Set(goal)
+            press("Farm achievements")
+            assert(pick.auto_pick:Get() and pick.ready:Get() and pick.pick_mode:Get()==goal+4)
+            assert(p.ach_ui.souvenirs:Get()==(goal==0 or goal==2) and p.shop_ui.ach_buy:Get()==(goal<3))
+            assert(not pick.unlock:Get() and not p.ach_ui.diff5_buy:Get())
+        end
+        local uni={npc=world.hero,identifier="dark_carnival_unicycle",order=Enum.UnitOrder.DOTA_UNIT_ORDER_MOVE_TO_POSITION}
+        run._ui_en=true
+        play.side.uni_watch={goal=true,until_t=world.t+5}
+        assert(suite.OnPrepareUnitOrders(uni)~=false,"native unicycle order blocked")
+        play.side.uni_watch=nil
+        suite.OnUnitOrderAdded(uni)
+        assert(not play.side.uni_watch)
+        local hero=world.hero
+        for _,case in ipairs({
+            {"bonus_hero_cannonball","cannon","dark_carnival_hero_cannonball_fire"},
+            {"bonus_unicycle_race","unicycle","unicycle_race_speed_boost"},
+            {"bonus_tight_rope","rope",nil,"modifier_dark_carnival_walking_tight_rope"},
+            {"bonus_rolling_globe","globe",nil,"modifier_dark_carnival_rolling_globe_on_ball"},
+            {"bonus_mystery_box","mystery",nil,"modifier_dark_carnival_mystery_box_in_box"}
+        }) do
+            hero.mods,hero.abilities={},{}
+            if case[3] then hero.abilities[case[3]]=ability(case[3]) end
+            if case[4] then hero.mods[case[4]]=true end
+            build_hud({case[1]}, {})
+            world.t,world.clock=world.t+1,world.clock+1
+            run.next_think=0
+            local before=#orders
+            play.selfplay.OnUpdate()
+            assert(run.native_kind==case[2] and run.task=="sideshow" and #orders==before,
+                case[1].." / "..tostring(run.native_kind).." / "..tostring(run.task).." / "..(#orders-before))
+            p.combo_ui.key.down=true
+            assert(not play.shared.combo_held())
+            p.combo_ui.key.down=false
+            play.shared.combo_held()
+        end
+        hero.mods,hero.abilities={},{}
+        build_hud({"bonus_player_battle"}, {})
+        world.t,world.clock=world.t+1,world.clock+1
+        run.next_think=0
+        play.selfplay.OnUpdate()
+        assert(not run.native_kind and not play.shared.native_minigame(),"Brawl lost its combat controller")
+        press("Manual run")
+        assert(not pick.auto_pick:Get() and not pick.ready:Get(),"manual mode must release hero selection")
+        assert(not bot.enable:Get() and bot.native_dodge:Get() and bot.manual_dodge:Get() and p.combo_ui.enable:Get())
+        assert(not master:Get() and shop:Get() and arm:Get())
+        press("Undo start")
+        assert(not bot.enable:Get() and not bot.native_games:Get() and not p.setup:Get()
+            and p.shop_ui.build_mode:Get()==5 and pick.auto_pick:Get() and pick.ready:Get())
+        press("Normal run")
+        press("Release controls")
+        assert(not bot.enable:Get() and not bot.native_dodge:Get() and not p.combo_ui.enable:Get())
+        assert(not master:Get() and arm:Get() and shop:Get() and picker:Get())
+    end
+    io.stdout:write("4.2.0: quick start, custom binds, goals, native handoff and restore OK\n")
     do
         language_ru=false
         widgets,orders,commands,config,requests={},{},{},{},{}
@@ -24798,7 +25095,7 @@ local function regressions382()
                 fx.OnParticleCreate({index=index or 87,fullName=name or "particles/gameplay/summoning_box_target.vpcf"})
             end
             local function wait(units)
-                return play.ext.axe_wave_box(hero,hero.pos,units or {},world.t)
+                return play.ext.wave_box(hero,hero.pos,units or {},world.t)
             end
             reset()
             box("particles/gameplay/respawn_cage_target.vpcf")
@@ -24849,7 +25146,79 @@ local function regressions382()
             box()
             fx.OnParticleUpdate({index=87,controlPoint=0,position=Vector(110,0,128)})
             assert(not wait(),"Axe chased a Cogliacci box")
-            run.encounter,hero.hp,run._is_axe=enc,630,false
+            run.encounter=enc
+            local function ground(x,index)
+                box(nil,index)
+                fx.OnParticleUpdate({index=index or 87,controlPoint=0,position=Vector(x,0,128)})
+            end
+            -- Every hero receives the real particle callback. Use both attack
+            -- forms to catch hard-coded hero lists and stance changes.
+            assert(#api.inspect.ORDER==31)
+            for _,id in ipairs(api.inspect.ORDER) do
+                run._is_axe=id=="axe"
+                hero.name="npc_dota_hero_"..id.."_dc"
+                for _,ranged in ipairs({false,true}) do
+                    reset()
+                    hero.ranged,hero.attack_range=ranged,ranged and 600 or 150
+                    ground(460)
+                    assert(wait() and not hero.attack,id.." missed wave marker")
+                    if ranged then
+                        assert(not hero.move_to,id.." moved into a box already in range")
+                    else
+                        assert(hero.move_to and hero.move_to.x>=250 and hero.move_to.x<=335,id.." missed melee approach")
+                    end
+                    assert(not wait({mob(460,0)}),id.." ignored actual spawn")
+                    fx.OnParticleDestroy({index=87})
+                    assert(not run.wave_boxes and not wait(),id.." stale marker")
+                end
+            end
+            hero.name,run._is_axe="npc_dota_hero_sniper_dc",false
+            reset()
+            ground(790)
+            local bonus=NPC.GetAttackRangeBonus
+            NPC.GetAttackRangeBonus=function() return 260 end
+            assert(wait() and not hero.move_to,"ignored bonus attack range")
+            assert(not wait({mob(-780,0)}),"waited with a live target in attack range")
+            NPC.GetAttackRangeBonus=bonus
+            assert(wait() and hero.move_to and hero.move_to.x==255,"ranged approach left firing distance")
+            reset()
+            ground(100)
+            ground(-320,88)
+            assert(not wait() and not hero.move_to,"backed into a second wave box")
+            fx.OnParticleDestroy({index=88})
+            sh.danger_at=function(x) return x < -50 and 1 or 0 end
+            assert(not wait() and not hero.move_to,"backed into a hazard")
+            sh.danger_at=old
+            run.team_goal=Vector(800,0,128)
+            assert(not wait(),"box overrode regroup")
+            run.team_goal=nil
+            assert(wait() and hero.move_to and hero.move_to.x<0,"ranged hero stayed at spawn center")
+            reset()
+            ground(500)
+            run.encounter="combat_2_next"
+            assert(not wait() and not run.wave_boxes,"marker crossed wave boundary")
+            run.encounter=enc
+            reset()
+            local start=run.stage_start_at
+            run.stage_start_at=nil
+            ground(720)
+            run.stage_start_at=world.t
+            run.anim={t=world.t,point=0.25}
+            assert(not wait() and not hero.move_to,"box cancelled an attack windup")
+            run.anim=nil
+            assert(wait() and hero.move_to,"first box was lost before stage timer")
+            run.stage_start_at=world.t+0.1
+            assert(not wait() and not run.wave_boxes,"marker survived a new stage in the same room")
+            run.stage_start_at=start
+            reset()
+            ground(510)
+            hero.name="npc_dota_hero_troll_warlord_dc"
+            assert(wait() and not hero.move_to,"Troll ran into the box in ranged form")
+            hero.ranged,hero.attack_range=false,150
+            assert(wait() and hero.move_to,"Troll did not adjust after switching to melee")
+            fx.OnParticleDestroy({index=87})
+            hero.hp,hero.ranged,hero.attack_range=630,false,150
+            io.stdout:write("wave boxes: 31 heroes, both forms, bonus range, priority and safe paths OK\n")
         end
         for _,id in ipairs({"axe","legion_commander"}) do
             hero.name="npc_dota_hero_"..id
@@ -24952,6 +25321,8 @@ local function regressions382()
         side.sample_drift(hero,world.t)
     end
     for i=0,6 do sample(i*17) end
+    assert(suite.OnPrepareUnitOrders(data)~=false,"native globe dash blocked")
+    play.ui.native_games:Set(false)
     assert(suite.OnPrepareUnitOrders(data)==false, "globe: acceleration without drift")
     data.identifier = ""
     assert(suite.OnPrepareUnitOrders(data)~=false, "globe: blocked manual dash")

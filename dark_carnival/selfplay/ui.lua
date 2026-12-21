@@ -141,6 +141,7 @@ local tasks = PAGES.group(PAGES.autoplay, "What It Does")
 tasks:ForceLocalization(S.tasks)
 
 local ui = {}
+PAGES.bot_ui=ui
 local function switch(group, id, default, icon, title, tip)
 	local w = group:Find(id) or group:Switch(id, default, icon)
 	w:ForceLocalization(title)
@@ -214,6 +215,11 @@ do
 
 	ui.sideshows = switch(tasks, "Sideshows", true, "\u{f630}", S.sideshows, S.sideshows_tip)
 	PAGES.minigames = ui.sideshows:Gear("Minigame Settings")
+	ui.native_games = switch(PAGES.minigames,"Umbrella Minigames",true,"\u{f11b}",
+		ru and "Мини-игры через Umbrella" or "Use Umbrella minigames",
+		ru and "Бот занимает старт и выходит за кулисы. С автонастройкой включает помощников Umbrella на время забега. В Big Top Brawl сражается бот."
+		or "Autoplay handles entry, exit and Big Top Brawl. Automatic setup enables Umbrella helpers for the run.")
+
 
 	local leave_g = PAGES.group(PAGES.autoplay, "Auto-Leave")
 	leave_g:ForceLocalization(S.leave_grp)

@@ -4816,7 +4816,7 @@ local function sideshow_step(hero, forced_kind)
 			end
 		end
 		local cur_left = phase_left()
-		if open_g or not has_mount_mod then side.release_globe() end
+		if ui.native_games:Get() or open_g or not has_mount_mod then side.release_globe() end
 		if has_mount_mod and cur_left ~= nil and cur_left > 0 then
 			g.min_left = g.min_left and math.min(g.min_left, cur_left) or cur_left
 		end
@@ -4847,7 +4847,7 @@ local function sideshow_step(hero, forced_kind)
 				end
 			else
 				g.exit_pos, g.exit_still_t = nil, nil
-				side.drive_globe(hero,t,dash_live and dash_ab or nil)
+				if not ui.native_games:Get() then side.drive_globe(hero,t,dash_live and dash_ab or nil) end
 			end
 			set_task("sideshow", "globe")
 			return true

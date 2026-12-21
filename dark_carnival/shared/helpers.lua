@@ -112,13 +112,18 @@ ui.life:ForceLocalization(S.life)
 ui.open_unknown=toggle("Open Unknown Boxes",S.open_unknown,false,"\u{f059}")
 ui.open_unknown:ToolTip(S.unknown_tip)
 
+local function use_native()
+	local bot=PAGES.bot_ui
+	return bot and bot.enable:Get() and bot.sideshows:Get() and bot.native_games:Get()
+end
 local status=boxes_group:Find("Box backup status") or boxes_group:Label("Box backup status")
 local previous
 refresh_status=function()
 	local esp=ui.esp:Get() and not reveal.active
 	local auto=ui.auto:Get() and not opener.active
 	local text
-	if esp and auto then text=ru and "Резерв · призы и открытие" or "Backup · prizes and opening"
+	if use_native() then text=ru and "Шкатулки · Umbrella" or "Boxes · Umbrella"
+	elseif esp and auto then text=ru and "Резерв · призы и открытие" or "Backup · prizes and opening"
 	elseif esp then text=ru and "Резерв · только призы" or "Backup · prizes only"
 	elseif auto then text=ru and "Резерв · только открытие" or "Backup · opening only"
 	else text=ru and "Резерв не задействован" or "Backup idle" end
@@ -153,11 +158,11 @@ function helper.OnFrame()
 end
 
 local function draw_prizes()
-	return ui.backup:Get() and ui.esp:Get() and not reveal.active
+	return ui.backup:Get() and not use_native() and ui.esp:Get() and not reveal.active
 end
 
 local function open_boxes()
-	return ui.backup:Get() and ui.auto:Get() and not opener.active and use("assets.dc_shared").box_orders_allowed()
+	return ui.backup:Get() and not use_native() and ui.auto:Get() and not opener.active and use("assets.dc_shared").box_orders_allowed()
 end
 
 local visuals_group = group("Visuals", language_code == "ru" and "Метки на карте" or "Map markers")

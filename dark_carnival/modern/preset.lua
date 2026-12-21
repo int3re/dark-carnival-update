@@ -16,11 +16,12 @@ end
 local settings,ru=scope.settings,PAGES.is_ru
 local dodger=use("assets.dc_dodger")
 local auto=settings:Find("Automatic setup") or settings:Switch("Automatic setup",true)
+PAGES.setup=auto
 auto:ForceLocalization(ru and "Автонастройка" or "Automatic setup")
-auto:ToolTip(ru and "В автоигре отключает встроенное комбо текущего героя. Наш доджер сам временно выключает оба доджера Umbrella даже без автонастройки. Вернуть их можно в разделе «Бот» → «Управление и уклонение»."
-    or "Disables the current hero’s built-in combo during autoplay. Our dodger temporarily disables both Umbrella dodgers even when automatic setup is off. Restore them in Autoplay → Controls and dodging.")
+auto:ToolTip(ru and "Временно отключает дублирующие автопик, комбо, Armlet и подсказки лавки. Включает помощников мини-игр Umbrella. Наш доджер сам временно выключает оба доджера Umbrella даже без автонастройки. Вернуть их можно в разделе «Бот» → «Управление и уклонение»."
+    or "Temporarily pauses duplicate auto pick, combo, Armlet and shop hints. Enables Umbrella minigame helpers. Our dodger temporarily disables both Umbrella dodgers even when automatic setup is off. Restore them in Autoplay → Controls and dodging.")
 local apply=settings:Find("Apply combat setup") or settings:Button("Apply combat setup",function() end)
-apply:ForceLocalization(ru and "Настроить сейчас" or "Apply now")
+apply:ForceLocalization(ru and "Настроить совместимость" or "Set up compatibility")
 apply:ToolTip(ru and "Включить автонастройку и наш доджер. Вне матча настройки применятся при запуске бота. Не включает автоигру, поиск или автопринятие."
     or "Enable automatic setup and our dodger. Outside a match, apply when autoplay starts. Leaves autoplay, queue and match acceptance unchanged.")
 local status=settings:Find("Setup status") or settings:Label("Setup status")
@@ -115,7 +116,73 @@ local function hero_setup(name)
     return clean
 end
 
-local function release_setup()
+local function find_umb(group, widget)
+	if not (Menu and Menu.Find) then return nil end
+	local ok, w = pcall(Menu.Find, "Miscellaneous", "Other", "Dark Carnival", "Main", group, widget)
+	if ok and w then return w end
+	local ok2, w2 = pcall(Menu.Find, "Miscellaneous", "Other", "Dark Carnival", "", group, widget)
+	if ok2 and w2 then return w2 end
+	return nil
+end
+
+-- Temporarily own only switches that overlap with enabled features.
+-- Resolve widgets again on restore since Umbrella can rebuild the menu.
+local games={"Cannonball Auto Fire","Collect Unicycle Race Rewards","Mystery Boxes Auto Open",
+    "Mystery Boxes Reveal","Rolling Globe Helper","Tightrope Helper","Unicycle Race Helper"}
+local game_status=settings:Find("Minigame status") or settings:Label("Minigame status")
+game_status:Visible(false)
+local original,last_missing={},nil
+local function manage(id,desired,find,...)
+    local restoring=desired==nil
+    if restoring then desired=original[id] end
+    if desired==nil then return end
+    local w=find(...)
+    local current=switch_value(w)
+    if current==nil then return false end
+    if current~=desired then
+        if not restoring and original[id]==nil then original[id]=current end
+        if not write_switch(w,desired) then return false end
+    end
+    if restoring then original[id]=nil end
+    return true
+end
+local function sync_native(playing,selecting)
+    if not (playing or selecting or last_missing or next(original)) then return end
+    local bot=PAGES.bot_ui
+    local native=playing and bot.sideshows:Get() and bot.native_games:Get() or nil
+    local armlet,pick,shop
+    if playing and bot.fight:Get() and bot.items:Get() then armlet=false end
+    if selecting then pick=false end
+    if playing and PAGES.shop_ui and PAGES.shop_ui.enable:Get() then shop=false end
+    manage("pick",pick,scope.find_widget,"Miscellaneous","Other","Auto Pick","Auto Pick & Ban","Auto Pick","Enable")
+    manage("armlet",armlet,scope.find_widget,"Miscellaneous","In Game","Armlet Abuse","Main","Armlet Abuse","Enable")
+    manage("shop",shop,find_umb,"Meta","Shop Recommendations")
+    local missing={}
+    if native and not manage("master",true,find_umb,"General","Enable Dark Carnival") then
+        missing[1]="Enable Dark Carnival"
+    end
+    for _,id in ipairs(games) do
+        if not manage(id,native,find_umb,"Minigames Helpers",id) and native then
+            missing[#missing+1]=id
+        end
+    end
+    if not native then manage("master",nil,find_umb,"General","Enable Dark Carnival") end
+    local message=native and table.concat(missing,", ") or nil
+    if message==last_missing then return end
+    last_missing=message
+    game_status:Visible(native==true)
+    if native then
+        game_status:ForceLocalization(#missing==0 and (ru and "Мини-игры · Umbrella" or "Minigames · Umbrella")
+            or (ru and "Umbrella · недоступно " or "Umbrella · missing ")..#missing)
+        game_status:ToolTip(#missing==0 and table.concat(games,", ") or message)
+        if #missing>0 then
+            notice("minigames","Проверьте помощников Umbrella в настройках совместимости",
+                "Check Umbrella minigame helpers in compatibility settings")
+        end
+    end
+end
+local function release_setup(selecting)
+    sync_native(false,selecting)
     dodger.setup_umbrella(false)
     local ok=hero_setup(nil)
     report(not ok and (ru and "Восстанавливаю профиль" or "Restoring profile")
@@ -131,15 +198,18 @@ local function setup(force)
         stopped=false
         return release_setup()
     end
-    if not auto:Get() or not playing then
-        return release_setup()
+    if not auto:Get() or stopped then return release_setup() end
+    local state,gs=GameRules.GetGameState(),Enum.GameState
+    if state~=(gs.DOTA_GAMERULES_STATE_GAME_IN_PROGRESS or 5) then
+        return release_setup(playing and (state==(gs.DOTA_GAMERULES_STATE_HERO_SELECTION or 2)
+            or state==(gs.DOTA_GAMERULES_STATE_STRATEGY_TIME or 3)))
     end
-    if stopped or GameRules.GetGameState()~=Enum.GameState.DOTA_GAMERULES_STATE_GAME_IN_PROGRESS then
-        return release_setup()
-    end
+    local bot=PAGES.bot_ui
+    local manual=not bot.enable:Get() and bot.manual_dodge:Get() and PAGES.combo_ui and PAGES.combo_ui.enable:Get()
+    if not (playing or manual) then return release_setup() end
+    sync_native(playing,false)
     local hero=Heroes.GetLocal()
-    if not hero then return release_setup() end
-    local name=fighting and display_name(hero) or nil
+    local name=hero and (manual or fighting) and display_name(hero) or nil
     local combo_ok=hero_setup(name)
     local use_own=own:Get()
     local ok,n=dodger.setup_umbrella(use_own,force)
@@ -151,7 +221,8 @@ local function setup(force)
         report(name and name.." · "..state or state)
     end
 end
-auto:SetCallback(function() setup(true) end)
+PAGES.refresh_setup=function() setup(true) end
+auto:SetCallback(PAGES.refresh_setup)
 apply:SetCallback(function()
     local _,_,own=scope.routines.autoplay_state()
     if not own:Get() then own:Set(true) end
@@ -162,9 +233,8 @@ report(auto:Get() and waiting or disabled)
 function M.OnGameRulesStateChange()
     if GameRules.GetGameState()==Enum.GameState.DOTA_GAMERULES_STATE_GAME_IN_PROGRESS then
         stopped,next_setup=false,0
-    else
-        release_setup()
     end
+    setup(true)
 end
 function M.OnGameEnd() stopped=true; release_setup() end
 function M.OnPreReload() stopped=true; release_setup() end
@@ -192,15 +262,6 @@ local function find_path(p)
 	if not (Menu and Menu.Find and type(p) == "table") then return nil end
 	local ok, w = pcall(Menu.Find, p[1], p[2], p[3], p[4], p[5], p[6])
 	return ok and w or nil
-end
-
-local function find_umb(group, widget)
-	if not (Menu and Menu.Find) then return nil end
-	local ok, w = pcall(Menu.Find, "Miscellaneous", "Other", "Dark Carnival", "Main", group, widget)
-	if ok and w then return w end
-	local ok2, w2 = pcall(Menu.Find, "Miscellaneous", "Other", "Dark Carnival", "", group, widget)
-	if ok2 and w2 then return w2 end
-	return nil
 end
 
 local done = Config.ReadInt("dc_first_run","applied_v2",0)==1
