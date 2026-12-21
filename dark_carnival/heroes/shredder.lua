@@ -7,31 +7,12 @@ local lead = scope.lead
 local saw_names = {"shredder_chakram", "shredder_chakram_2", "shredder_twisted_chakram"}
 
 local function nearby_trees(hero, hx, hy, rng)
-	local nearby = {}
-	if not Trees then return nearby end
-	local ok, trees
-	if Trees.InRadius then
-		ok,trees = pcall(Trees.InRadius,Entity.GetAbsOrigin(hero),rng,true)
-		if ok and not trees then return nearby end
-	end
-	if not (ok and type(trees) == "table") and Trees.GetAll then ok,trees = pcall(Trees.GetAll) end
-	if not ok or type(trees) ~= "table" then return nearby end
+	local trees = scope.use("assets.dc_nav").nearby_trees(Entity.GetAbsOrigin(hero), rng, true)
 	for _, tree in ipairs(trees) do
-		local pos = Entity.GetAbsOrigin(tree)
-		if pos then
-			local dx, dy = pos.x-hx, pos.y-hy
-			local d2 = dx*dx+dy*dy
-			if d2 > 0 and d2 <= rng*rng and Entity.IsAlive(tree) then
-				local active = true
-				if Tree and Tree.IsActive then
-					local valid, flag = pcall(Tree.IsActive, tree)
-					active = valid and flag
-				end
-				if active then nearby[#nearby+1] = {dx=dx, dy=dy, d=math.sqrt(d2)} end
-			end
-		end
+		tree.dx, tree.dy = tree.pos.x-hx, tree.pos.y-hy
+		tree.d = math.sqrt(tree.dx*tree.dx + tree.dy*tree.dy)
 	end
-	return nearby
+	return trees
 end
 
 local function clear_chain(trees, nx, ny, length, radius)

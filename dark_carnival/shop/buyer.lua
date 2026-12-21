@@ -89,9 +89,49 @@ function B.scroll_host(p)
 		if not Entities.Contains(p.scroll) or Entity.GetIndex(p.scroll)~=id then return end
 		if p.name and Ability.GetName(p.scroll):lower()~=p.name then return end
 		local item=Entity.GetOwner(p.scroll)
-		if item and item==p.host and Entities.Contains(item) then return Entity.GetIndex(item) end
+		if not item or not Entities.Contains(item) then return end
+		-- An upgrade (or manual placement) can change the host before the
+		-- socket manager catches up. Reject foreign items and stale owners.
+		local loose,hosts=B.scroll_inventory()
+		if not loose[id] and hosts[item] then return item end
 	end)
-	return ok and host and host==(p.item_idx or p.item)
+	if not ok or not host then return end
+	return host==p.host and Entity.GetIndex(host)==(p.item_idx or p.item),host
+end
+
+-- Shared by loose, shop and final placements. A redirected scroll does
+-- not occupy the requested socket. An obsolete destination is not a miss.
+function B.socket_result(p,actual,slotted)
+	local id=p.affix or p.id
+	if id then
+		local live=p.scroll and Entity.Get and Entity.Get(id)
+		if p.scroll and ((live and live~=p.scroll)
+			or (B.scroll_handles and B.scroll_handles[id] and B.scroll_handles[id]~=p.scroll)) then
+			return "recycled"
+		end
+		if actual==id then return "landed" end
+		if slotted[id] then return "elsewhere" end
+		local same,host=B.scroll_host(p)
+		if host then
+			B.attached_scrolls=B.attached_scrolls or {}
+			B.attached_scrolls[id]=true
+			if same and not actual then return "landed" end
+			return "elsewhere"
+		end
+		if not actual and p.receipt==id then return "landed" end
+	end
+	if p.host and not Entities.Contains(p.host) then return "lost" end
+end
+
+function B.retire_socket(p,result)
+	local id=p.affix or p.id
+	B.trace_socket("destination-"..result,id,p.item_idx or p.item)
+	if result=="lost" and id then
+		B.deferred_loose=B.deferred_loose or {}
+		B.deferred_loose[id]=true
+	end
+	B.sockets_full_sig,B._emp_sock_sig,B._npc_board_c,B._run_vec_c=nil,nil,nil,nil
+	B.loose_next=0
 end
 
 local function affix_set()
@@ -1729,7 +1769,7 @@ local MAX_PINS=3
 -- Use the same inventory snapshot for decisions on the card, reroll and
 -- fallback. Keep a second copy only when the recipe actually needs two.
 local function covered(o)
-	return B.plan_covered(shop.strategy,o,shop.counts) or B.sword_covered(o.item,shop.counts)
+	return B.plan_covered(shop.strategy,o,shop.counts) or B.sword_covered(o.item,shop.counts,shop.strategy and shop.strategy.six)
 end
 local function already_owned(o)
 	return covered(o) or (B.count_owned(o.item)>0 and not B.needs_copy(shop.strategy,o.item,shop.counts))
@@ -1738,7 +1778,7 @@ function B.can_reserve_part(o,offers,final_s,ctx,counts)
 	-- Planning runs before publish_shop. The previous scan may have
 	-- different purchases, a different branch or even a different hero.
 	ctx,counts=ctx or shop.strategy,counts or shop.counts
-	if B.plan_covered(ctx,o,counts) or B.sword_covered(o.item,counts) or not B.plan_allows(ctx,o)
+	if B.plan_covered(ctx,o,counts) or B.sword_covered(o.item,counts,ctx and ctx.six) or not B.plan_allows(ctx,o,counts)
 		or B.oracle_skip(o,ctx,counts) or B.route_blocked(ctx,o,counts,true) then return false end
 	if o.item=="item_dc_trident" and hero_key()=="oracle" and not B.keep_pin(o)
 		and not (B.wanted(o.item) or B.target_relic(o.item)) then return false end
@@ -1789,6 +1829,7 @@ function B.reserve_paid_part(t,money,final_s)
 		if t-req.at<1.1 then buyer.next=t+0.12;return true end
 		return finish("карточка сменилась")
 	end
+	if B.sustain_conflict(shop.strategy,o,shop.counts) then return finish() end
 	if o.defer and not keep_late_satanic(o,shop.counts) then return finish("ограничение "..tostring(o.defer)) end
 	local pending=B.lock_pending and B.lock_pending[o.slot]
 	if pending and pending.item==o.item then
@@ -1825,7 +1866,9 @@ local function scroll_pin_key(sp)
 	if #keys>0 then return table.concat(keys,"|") end
 end
 
-function B.manage_pins(money,reserve)
+-- When revisiting a completed shop the player owns all purchases, rerolls
+-- and existing pins. Only save unfinished build cards in free pin slots.
+function B.manage_pins(money,reserve,review)
 	if not (ui.auto_pin and ui.auto_pin:Get()) then return false end
 	local t = os.clock()
 	if t < (buyer.pin_next or 0) then return false end
@@ -1838,7 +1881,7 @@ function B.manage_pins(money,reserve)
 	local final_s = B.is_final_shop and B.is_final_shop() or false
 
 	-- Score every shop card once and cache per-offer metadata so Pass 1 & Pass 2 NEVER disagree.
-	local want_map, cands, meta = {}, {}, {}
+	local want_map, cands, meta, reserved = {}, {}, {}, {}
 	local manual_slots=0
 	for _, o in ipairs(shop.offers or {}) do
 		if o.item and o.slot ~= nil then
@@ -1847,11 +1890,20 @@ function B.manage_pins(money,reserve)
 			local already_have = already_owned(o)
 			local is_banned = B.NEVER_BUY[o.item] == true or B.purchase_block(o.item)~=nil
 			local paid=buyer.crafted_items[o.item] and B.has_upgrade_part(o,counts)
-			local is_curse_noncore = (o.aug_fit == "curse") and not o.is_core and not paid
+			local prism = B.prism_step(shop.strategy,o,counts)
+			local wind=B.wind_step(shop.strategy,o,counts)
+			local sword=B.trident_part(shop.strategy,o,counts)
+			local primary_part=not (wind or sword or prism) and B.priority_part(shop.strategy,o,counts)
+			local boot_part=primary_part and ITEM_DATA[primary_part] and ITEM_DATA[primary_part].boots
+			local is_curse_noncore = (o.aug_fit == "curse") and not o.is_core and not paid and not prism
 			local c_parent, _, c_depth, c_boot_p = B.core_part_of(o.item, v, counts)
 			local c_pair = B.owned_pair_upgrade(o.item, counts, v)
 			local is_guided_boot = o.is_boots_upgrade and (o.is_core or c_boot_p or (o.mult or 0) >= 1.0)
 			local started_craft = B.has_upgrade_part(o,counts)
+			local plan=shop.strategy and shop.strategy.six
+			local finish=started_craft and plan and plan.flexible and plan.meta[o.item]==2
+				and not B.plan_covered(shop.strategy,o,counts) and B.pin_affixes_ok(o,plan)
+			if finish or boot_part then is_curse_noncore=false end
 			local is_ach_relic = B.target_relic(o.item) and (o.aug_fit ~= "curse") and (not already_have)
 			local ach_rp_pin, ach_rp_sib_pin = nil, 0
 			if not is_ach_relic and o.aug_fit ~= "curse" then
@@ -1863,6 +1915,7 @@ function B.manage_pins(money,reserve)
 				or (is_ach_relic and "реликвия")
 				or (is_ach_part and "часть реликвии")
 				or ((save_it ~= nil and o.item == save_it) and "копим")
+				or (o.item=="item_sange" and c_parent=="item_kaya_and_sange" and "для Kaya and Sange")
 				or (o.is_core and "кор")
 				or "билд"
 			meta[o] = {
@@ -1874,21 +1927,34 @@ function B.manage_pins(money,reserve)
 			-- Preserve an already-pinned wanted card even once affordable (don't unpin it right before buying it!)
 			-- In the final shop before Cogliacci, NEVER pin unaffordable cards (no future shop exists -> unpin them so rerolls refresh all 4 slots!)
 			local final_unaffordable = final_s and ((o.cost or 0) > money)
-			if B.keep_pin(o) then
+			if B.keep_pin(o) or (review and o.pinned) then
+				if review then review[o.slot]=o.item end
 				want_map[o]=true
+				local group=B.pin_group(shop.strategy,o.item)
+				if group then reserved[group]=true end
 				manual_slots=manual_slots+1
+			elseif B.sustain_conflict(shop.strategy,o,counts) then
+				-- A previously purchased mask must not renew an obsolete auto-pin.
+			elseif review and (review[o.slot]==o.item or (o.cost or 0)<=money or not (finish or prism or primary_part or sword or wind)) then
+				-- A manual unpin or an affordable offer is the player's decision.
+			elseif not final_s and finish and not already_have and not is_banned and not B.route_blocked(shop.strategy,o,shop.counts)
+				and (not o.defer or o.defer=="horizon") and (o.pinned or (o.cost or 0)>money or reserve)
+				and (o.cost or 0)<=money+math.min(3,plan.visits or 0)*(shop.strategy.income or 1800) then
+				meta[o].why_pin="начатый предмет Battlepass, не хватает "..math.max(0,(o.cost or 0)-money).." зол."
+				cands[#cands+1]={o=o,pri=(paid and 12000 or 0)+8500+B.plan_rank(shop.strategy,o)*260,force=true}
 			elseif not final_s and not is_banned and not already_have and keep_late_satanic(o,counts) then
 				meta[o].why_pin="Morbid Mask для Satanic"
 				cands[#cands+1]={o=o,pri=paid and 17000 or 5000,premium=true}
-			elseif not final_s and cap_ok and not is_banned and not already_have and o.aug_fit~="curse"
+			elseif not final_s and cap_ok and not is_banned and not already_have and (o.aug_fit~="curse" or prism or boot_part)
 				and (not o.defer or o.defer=="hero_route" or o.defer=="branch" or o.defer=="horizon")
-				and (B.trident_part(shop.strategy,o,counts) or B.wind_step(shop.strategy,o,counts))
-				and (o.cost or 0)<=money+math.min(3,shop.strategy.six.visits or 0)*(shop.strategy.income or 1800) then
-				local wind=B.wind_step(shop.strategy,o,counts)
-				meta[o].why_pin=wind and "Eul’s для Wind Waker" or "компонент Trident"
+				and (sword or wind or ((prism or primary_part) and (o.pinned or started_craft or (o.cost or 0)>money)))
+				and (o.cost or 0)<=money+math.min(primary_part and 2 or 3,shop.strategy.six.visits or 0)*(shop.strategy.income or 1800) then
+				meta[o].why_pin=wind and "Eul’s для Wind Waker" or prism and "компонент Spell Prism"
+					or primary_part and ("компонент "..primary_part:gsub("^item_","")) or "компонент Trident"
 				cands[#cands+1]={o=o,pri=(paid and 12000 or 0)+(started_craft and 5000 or 0)
-					+(wind and 3500 or B.trident_part(shop.strategy,o,counts)=="finish" and 4200 or 2600),premium=true}
-			elseif not o.defer and B.plan_allows(shop.strategy,o) and not B.route_skip(o) and (not already_have) and (not is_banned) and (not is_curse_noncore) and (not final_unaffordable)
+					+(wind and 3500 or prism and 3200 or primary_part and (boot_part and 3550 or plan.by[primary_part] and 3300 or 2200)
+						or sword=="finish" and 4200 or 2600),premium=true}
+			elseif not o.defer and B.plan_allows(shop.strategy,o) and not B.route_blocked(shop.strategy,o,shop.counts) and (not already_have) and (not is_banned) and (not is_curse_noncore) and (not final_unaffordable)
 				and (started_craft or cap_ok or is_ach_relic or is_ach_part)
 				and ((o.cost or 0) > money or o.pinned or (reserve and started_craft)) then
 				local gain_ok = started_craft or (o.gain == nil) or (o.gain > 0)
@@ -1947,9 +2013,11 @@ function B.manage_pins(money,reserve)
 			or (c.o.is_upgrade and (c.o.mult or 0) >= 1.00)
 			or ((c.o.mult or 0) >= 1.15)
 		local allow_slot = (kept_pins < base_pins) or (kept_pins < max_pins and is_premium)
-		if allow_slot then
+		local group=B.pin_group(shop.strategy,c.o.item)
+		if allow_slot and not reserved[group] then
 			if not c.offbuild_relic or kept_relic_pins < 1 then
 				want_map[c.o] = true
+				if group then reserved[group]=true end
 				kept_pins = kept_pins + 1
 				if c.offbuild_relic then kept_relic_pins = kept_relic_pins + 1 end
 			end
@@ -1978,7 +2046,7 @@ function B.manage_pins(money,reserve)
 		local m = meta[o]
 		if m and o.item and o.slot ~= nil and not B.keep_pin(o) then
 			local want_pin = want_map[o] == true
-			local off_plan=not B.plan_allows(shop.strategy,o)
+			local off_plan=not B.plan_allows(shop.strategy,o,counts)
 			local hard_invalid = off_plan or o.defer or m.already_have or m.is_banned or m.is_curse_noncore
 				or (final_s and ((o.cost or 0) > money))
 			local ach_exempt = m.is_ach_relic or m.is_ach_part
@@ -1986,6 +2054,7 @@ function B.manage_pins(money,reserve)
 			local unpin_why = nil
 			if (not want_pin) and o.pinned then
 				if o.defer=="sword_owned" or o.defer=="covered_part" then unpin_why="компонент уже собран"
+				elseif B.sustain_conflict(shop.strategy,o,counts) then unpin_why="уже выбран другой источник вампиризма"
 				elseif off_plan then unpin_why="вне плана Battlepass"
 				elseif o.defer=="ally_aura" then unpin_why = "аура уже есть у союзника"
 				elseif o.defer=="relic_delay" then unpin_why = "сохраняем основную сборку"
@@ -2024,6 +2093,7 @@ function B.manage_pins(money,reserve)
 						buyer.pin_tries[pin_k] = nil
 					end
 					if B.send_lock_item(o.slot, o.item, target_state) then
+						if review then review[o.slot]=o.item end
 						o.pinned = target_state
 						shop.next = 0
 						buyer.pin_next = t + 0.45
@@ -2042,6 +2112,7 @@ function B.manage_pins(money,reserve)
 	end
 	-- Pin AUGMENTS header if a strong (non-curse) scroll is offered and we have empty sockets & lack gold right now
 	-- (never pin unaffordable scrolls in the final shop — unpin so rerolls refresh scrolls too!)
+	if review then return false end
 	local sp = shop.specials
 	if sp and sp.aug_pin_panel then
 		local key=scroll_pin_key(sp)
@@ -2094,7 +2165,7 @@ end
 -- When the same saved card is already pinned, spending on a useful part
 -- reduces the balance due by exactly the same amount. Leave room to combine.
 function B.pinned_start(o,money,cost,cur_cap,free)
-	if not o or B.route_skip(o,true) or not B.allow_partial_aura(o,money) or not o.pinned or o.aug_fit=="curse" or o.defer or not o.item or not o.parts or #o.parts<2
+	if not o or B.route_blocked(shop.strategy,o,shop.counts,true) or not B.allow_partial_aura(o,money) or not o.pinned or o.aug_fit=="curse" or o.defer or not o.item or not o.parts or #o.parts<2
 		or (cost or 0)<=money or money<math.max(420,cost*0.36) or (cur_cap or 6)>3 or (free or 0)<3
 		or B.NEVER_BUY[o.item] or B.purchase_block(o.item) or not B.slots_can_fit(o) then return false end
 	local pt=B.next_unowned_part(o,nil,money)
@@ -2274,17 +2345,107 @@ function B.settle_sale(t)
 		if not ok or not gone then job.absent=nil
 		elseif not job.absent then job.absent=t
 		else confirmed=(job.changed or t-job.sent>=0.35) and t-job.absent>=0.09 end
-		if not confirmed and t-job.sent<1.6 then return true end
+		-- The first inventory sample can arrive after the ordinary timeout.
+		-- Still require a second, independent absence before resuming purchases.
+		if not confirmed and (t-job.sent<1.6 or (job.absent==t and t-job.sent<8)) then return true end
 	end
 	buyer.sale,buyer.plan_logged=nil,false
 	shop.batch,shop.plan_tick,shop.next=nil,nil,0
 	if confirmed then
-		buyer.swaps=(buyer.swaps or 0)+1
-		buyer.next_swap_t=t+3
+		Log.Write("[Build] После команды продажи "..tostring(job.name).." #"..job.idx.." отсутствует в инвентаре")
+		if job.spare then
+			if buyer.direct_parts then buyer.direct_parts[job.idx]=nil end
+			buyer.skip={}
+		else
+			buyer.swaps=(buyer.swaps or 0)+1
+			buyer.next_swap_t=t+3
+		end
 		buyer.skip[job.card]=nil
 	else
 		buyer.sale_blocked=true
 		Log.Write("[Build] Продажа не подтверждена. Замены приостановлены до следующего посещения лавки.")
+	end
+	return false
+end
+
+local function request_sale(player,hero,item,t,card,spare)
+	local idx=Entity.GetIndex(item)
+	if not idx or idx<=0 or buyer.sale or buyer.sale_blocked then return false end
+	local order=Enum.UnitOrder and Enum.UnitOrder.DOTA_UNIT_ORDER_SELL_ITEM or 17
+	local issuer=Enum.PlayerOrderIssuer and Enum.PlayerOrderIssuer.DOTA_ORDER_ISSUER_PASSED_UNIT_ONLY or 3
+	buyer.sale={hero=hero,item=item,name=Ability.GetName(item),idx=idx,visit=buyer.visit,sent=t,poll=t+0.10,card=card,spare=spare}
+	local ok,sent=pcall(Player.PrepareUnitOrders,player,order,nil,Vector(0,0,0),item,issuer,hero,false,false,false,true,"dc_build")
+	if ok and sent~=false then return true end
+	buyer.sale,buyer.sale_blocked=nil,true
+	return false
+end
+
+-- A ready-made limited offer does not consume components the way crafting does.
+-- Save only the raw items present BEFORE that purchase. New parts are not leftovers.
+function B.direct_parts(hero,parent)
+	if not hero or not ui.sell_weak:Get() or not (ITEM_DATA[parent] and ITEM_DATA[parent].parts) or B.same_count(shop.counts or {},parent)>0 then return end
+	local rows={}
+	for slot=0,8 do
+		local item=NPC.GetItemByIndex(hero,slot)
+		local name=item and Ability.GetName(item)
+		if name and B.is_raw_component(name) and B.is_cap_item(name,item) and not name:find("^item_recipe_")
+			and B.is_part_of(name,parent) and not B.wanted(name) then
+			local idx=Entity.GetIndex(item)
+			if idx and idx>0 then rows[#rows+1]={hero=hero,item=item,idx=idx,name=name,parent=parent} end
+		end
+	end
+	return rows
+end
+
+function B.spare_part(row,c,counts,offers)
+	local p=c and c.six
+	local name=row.name
+	if not (p and p.flexible and p.required and counts) or B.same_count(counts,row.parent)<1
+		or B.same_count(counts,name)<1 or B.same_count(p.required,name)>0 or B.wanted(name)
+		or B.target_relic(name) or B.target_relic_part(name,counts) then return false end
+	for _,o in ipairs(offers or {}) do
+		if o.item and (B.same_item(name,o.item) or B.is_part_of(name,o.item)) then
+			if o.manual_pin or (o.pinned and not B.plan_covered(c,o,counts)) then return false end
+		end
+	end
+	for _,entry in ipairs(shop.picked or {}) do
+		local o=entry.live or entry
+		if o.item and (B.same_item(name,o.item) or B.is_part_of(name,o.item)) and not B.plan_covered(c,o,counts) then return false end
+	end
+	return true
+end
+
+function B.sell_spare_part(t)
+	local rows=buyer.direct_parts
+	if not rows or not next(rows) or not ui.sell_weak:Get() or buyer.sale_blocked or buyer.sale or buyer.active
+		or buyer.socket or buyer.tool_job or B.pending_loose_move or (buyer.final and buyer.final.pending) then return false end
+	local hero=Heroes.GetLocal()
+	if not hero or not Entity.IsAlive(hero) then return false end
+	local player=Players.GetLocal()
+	if not player then return false end
+	for idx,row in pairs(rows) do
+		if hero~=row.hero or row.visit~=buyer.visit or not Entity.IsEntity(row.item) then
+			rows[idx]=nil
+		elseif B.spare_part(row,shop.strategy,shop.counts,shop.offers) then
+			local slot,parent
+			for i=0,8 do
+				local item=NPC.GetItemByIndex(hero,i)
+				if item and B.same_item(Ability.GetName(item),row.parent) then parent=true end
+				if item==row.item and Entity.GetIndex(item)==idx and Ability.GetName(item)==row.name then slot=i end
+			end
+			if slot and parent and not (B.extract_locks and B.extract_locks[idx]) and not (B.socket_holds and B.socket_holds[idx]) then
+				local lib=B.AUG or use("assets.dc_augments")
+				local raw,_,sizes,ids=lib.read_affix_manager(B.game_mode())
+				local empty=sizes[idx]~=nil and not next(ids[idx] or {}) and not next(raw[idx] or {})
+				if empty and NPC.GetItemByIndex(hero,slot)==row.item then
+					if request_sale(player,hero,row.item,t,row.parent,true) then
+						Log.Write("[Build] Продаю лишнюю часть "..row.name.." после покупки "..row.parent)
+						return true
+					end
+					return false
+				end
+			end
+		end
 	end
 	return false
 end
@@ -2320,7 +2481,7 @@ function B.try_swap_weak_slot(money, final_s, t)
 	local free_now = B.free_total_slots()
 	for _, o in ipairs(shop.offers or {}) do
 		local k = (o.item or "?") .. ":" .. tostring(o.slot or 0)
-		if not o.defer and B.plan_allows(shop.strategy,o) and not B.route_skip(o) and o.item and o.parts and o.slot ~= nil and not buyer.skip[k]
+		if not o.defer and B.plan_allows(shop.strategy,o) and not B.route_blocked(shop.strategy,o,shop.counts) and o.item and o.parts and o.slot ~= nil and not buyer.skip[k]
 			and not B.NEVER_BUY[o.item] and not B.EARLY_JUNK[o.item]
 			and not (B.REMOVED_742 and B.REMOVED_742[o.item])
 			and not already_owned(o) then
@@ -2495,21 +2656,13 @@ function B.try_swap_weak_slot(money, final_s, t)
 	if ui.auto_pin and ui.auto_pin:Get() and not best_card.pinned and best_card.slot ~= nil then
 		if B.send_lock_item(best_card.slot, best_card.item, true) then best_card.pinned = true end
 	end
-	local sell_ord = Enum.UnitOrder and Enum.UnitOrder.DOTA_UNIT_ORDER_SELL_ITEM or 17
-	local issuer = Enum.PlayerOrderIssuer and Enum.PlayerOrderIssuer.DOTA_ORDER_ISSUER_PASSED_UNIT_ONLY or 3
-	local idx=Entity.GetIndex(victim)
-	if not idx or idx<=0 then return false end
-	buyer.sale={hero=hero,item=victim,idx=idx,visit=buyer.visit,sent=t,poll=t+0.10,
-		card=(best_card.item or "?")..":"..tostring(best_card.slot or 0)}
-	local ok_sell,sent = pcall(Player.PrepareUnitOrders, player, sell_ord, nil, Vector(0, 0, 0), victim, issuer, hero, false, false, false, true, "dc_build")
-	if ok_sell and sent~=false then
+	local card=(best_card.item or "?")..":"..tostring(best_card.slot or 0)
+	if request_sale(player,hero,victim,t,card) then
 		Log.Write(string.format("[Build] Замена слабого слота: продаём %s (%dg) ради %s (%dg, gold=%d)",
 			(victim_nm or "?"):gsub("^item_", ""), math.floor(victim_c),
 			best_card.item:gsub("^item_", ""), math.floor(new_c), math.floor(money)))
 		return true
 	end
-	buyer.sale=nil
-	buyer.sale_blocked=true
 	return false
 end
 
@@ -2518,6 +2671,7 @@ function B.reroll_visit(round,hero,t)
 	local prev=buyer.reroll_round
 	if not prev or prev.hero~=hero or round<=0 or prev.round~=round or t<prev.t then
 		buyer.rerolls,buyer.free_rerolls,buyer.reroll_spent,buyer.visit_money=0,0,0,nil
+		buyer.cleanse_paid={}
 	end
 	buyer.reroll_round={round=round,hero=hero,t=t}
 	B.shop_rerolls_done=buyer.rerolls or 0
@@ -2526,7 +2680,8 @@ end
 -- Called only after buying and pin management. A locked card will survive a roll.
 local function underbuilt(money)
 	local st=shop.state
-	return money>=3500 and st and (st.free or 0)>=2 and B.owned_cap_count(st)<B.max_items_cap()
+	local slots=ui.roll_priority:Get()==2 and 1 or 2
+	return money>=3500 and st and (st.free or 0)>=slots and B.owned_cap_count(st)<B.max_items_cap()
 end
 
 local function free_search(sp,st,can_socket,search_build)
@@ -2541,7 +2696,7 @@ local function free_search(sp,st,can_socket,search_build)
 				if B.wanted(id) or B.target_relic(id) or o.is_ach_relic or o.is_ach_relic_part then return false end
 				-- At a large balance the planner already passed on generic cards.
 				-- Preserve specific build goals and unfinished upgrades, even if too expensive.
-				if not o.defer and B.plan_allows(c,o) and o.aug_fit~="curse" and not B.route_skip(o,false)
+				if not o.defer and B.plan_allows(c,o) and o.aug_fit~="curse" and not B.route_blocked(c,o,shop.counts)
 					and (B.plan_rank(c,o)>0 or ((not c.six or not c.six.strict) and (o.is_core or o.is_upgrade)) or id==c.finish or (not c.six and c.targets and c.targets[id])
 						or (buyer.crafted_items and buyer.crafted_items[id])
 						or (not search_build and (o.mult or 0)>=1)) then return false end
@@ -2557,14 +2712,33 @@ local function free_search(sp,st,can_socket,search_build)
 	return open
 end
 
--- A discounted alternative should not consume the whole budget before we
--- have looked for the active build. This path can only request a free roll.
+-- Shared by planning and by the last live check before activating the button.
+function B.roll_enabled(cost,money)
+	if not ui.auto_reroll:Get() or buyer.reroll_blocked then return false,"выключено или нет подтверждения" end
+	if type(cost)~="number" or cost<0 or cost>money then return false,"цена" end
+	if math.max(1,B.current_round())<ui.roll_round:Get() then return false,"ранний этап" end
+	if money<ui.roll_gold:Get() then return false,"порог баланса" end
+	if cost==0 then return (buyer.free_rerolls or 0)<6,"лимит бесплатных" end
+	local mode=ui.roll_payment:Get()
+	local final=B.is_final_shop()
+	if mode~=2 and not (mode==1 and final) then return false,"платные запрещены" end
+	if money-cost<ui.roll_reserve:Get() then return false,"резерв на закупку" end
+	local start=buyer.visit_money or money
+	local budget=final and math.min(2400,math.floor(start*0.25)) or math.max(500,start*0.14)
+	if (buyer.reroll_spent or 0)+cost>budget or (final and (buyer.rerolls or 0)>=6) then return false,"лимит за этап" end
+	return true
+end
+
 function B.search_before_purchase(p,money)
 	local c=shop.strategy
 	local a=c and c.prof and c.prof.bias
-	if not (a and a.meta and shop.specials and shop.specials.reroll_ready and shop.specials.reroll==0
-		and ui.auto_reroll:Get() and underbuilt(money)) or c.spike or c.round>=13 or buyer.reroll_blocked
-		or shop.save_target or (buyer.free_rerolls or 0)>=6 then return false end
+	local priority=ui.roll_priority:Get()
+	local sp=shop.specials
+	if priority==0 or not (a and a.meta and sp and sp.reroll_ready and B.roll_enabled(sp.reroll,money))
+		or c.spike or shop.save_target or p.pinned or p.signature_aug or p.top_scroll or TOOL_GOLD[p.item]
+		or not underbuilt(money) then return false end
+	if sp.reroll>0 and (priority<2 or money-sp.reroll<(p.price or p.cost or 0)) then return false end
+	if priority==2 and p.kind=="scroll" then return not p.extra_charge and not sp.aug_pinned end
 	if not p.item or (p.kind and p.kind~="offer") or (p.cost or 0)<money*0.60
 		or not B.is_cap_item(p.item) or p.pinned or p.is_upgrade or p.is_boots_upgrade or p.is_ach_relic
 		or p.is_ach_relic_part or p.is_good_souvenir or p.signature_aug or p.strategy=="dodge"
@@ -2592,7 +2766,7 @@ function B.can_reroll(money, life, want_max_life)
 	-- NEVER reroll past an affordable, buyable pinned card (prevents rolling around the 6th pinned item!)
 	for _, o in ipairs(shop.offers or {}) do
 		if not o.defer and o.pinned and o.item and o.parts and o.slot ~= nil and not B.NEVER_BUY[o.item]
-			and B.plan_allows(shop.strategy,o) and not B.route_skip(o) then
+			and B.plan_allows(shop.strategy,o) and not B.route_blocked(shop.strategy,o,shop.counts) then
 			local k = (o.item or "?") .. ":" .. tostring(o.slot or 0)
 			if not buyer.skip[k] and not already_owned(o) then
 				local need_g = math.max(o.cost or 0, o.parts_sum or 0)
@@ -2615,8 +2789,8 @@ function B.can_reroll(money, life, want_max_life)
 		return false, nil
 	end
 	local cost = sp.reroll
-	if ui.free_search:Get() and (cost~=0 or (shop.save_target and not shop.save_target.pinned)) then return false,nil end
-	if cost < 0 or cost > money then return false, nil end
+	if not B.roll_enabled(cost,money) then return false,nil end
+	if not final_s and ui.roll_payment:Get()==0 and shop.save_target and not shop.save_target.pinned then return false,nil end
 	local st = shop.state
 	local cap_n = B.owned_cap_count(st)
 	local phase = B.build_phase(st, shop.view)
@@ -2642,12 +2816,13 @@ function B.can_reroll(money, life, want_max_life)
 	if cost == 0 then
 		if (buyer.free_rerolls or 0) >= 6 then return false, nil end
 		local search_build=not final_s and underbuilt(money)
-		if ui.free_search:Get() or search_build then
+		if not final_s and (ui.roll_payment:Get()==0 or search_build) then
 			if free_search(sp,st,has_open_sockets,search_build) then return true,0 end
 			return false,nil
 		end
 		-- Skip even a free reroll if literally every item slot AND augments are pinned (or no open sockets)
 		if unpinned_offers == 0 and (aug_pinned or not has_open_sockets) then return false, nil end
+		if final_s then return true,0 end
 		local any_buyable_now = false
 		for _, o in ipairs(shop.offers or {}) do
 			if o.item and not o.pinned then
@@ -2666,16 +2841,14 @@ function B.can_reroll(money, life, want_max_life)
 		return true, 0
 	end
 	-- Paid reroll budget: per-visit spend cap + never dip into the gold reserved for a hearts purchase we want.
-	-- Phase 5 (Build Brain 4.0): in the FINAL pre-boss shop, convert ~90% of spare gold into S-augments/Tools/consumables!
-	buyer.visit_money = math.max(buyer.visit_money or 0, money)
+	buyer.visit_money = buyer.visit_money or money
 	local reserve = 0
 	if life and life.price and not buyer.life_blocked and B.want_life_priority(life) and B.spend_allowed(shop.strategy,life,money,life.price) then reserve = life.price end
 	if not final_s and shop.strategy and shop.strategy.six then
 		local p=shop.strategy.six
 		reserve=reserve+math.max(p.reserve or 0,p.finish and p.finish.amount or 0)
 	end
-	local budget = math.max(final_s and 1200 or 500, buyer.visit_money * (final_s and 0.90 or 0.14))
-	if (buyer.reroll_spent or 0) + cost > budget or (money - cost) < reserve then
+	if (money - cost) < reserve then
 		return false, nil
 	end
 	-- Hard low-gold floor: NEVER blow last gold on a paid reroll when we can't afford anything after!
@@ -2718,11 +2891,9 @@ function B.can_reroll(money, life, want_max_life)
 			return false, nil
 		end
 	end
-	-- Phase-aware paid reroll thresholds (scales up cleanly in final shop for 100% gold conversion!)
+	-- Apply phase-specific floors after checking the round budget.
 	if final_s then
-		local max_f = money >= 4500 and 24 or 12
-		local max_fc = money >= 4500 and 2400 or 1400
-		if money >= 650 and paid < max_f and cost <= math.min(max_fc, money * 0.45) and (money - cost) >= 400 then
+		if money >= 650 and cost <= money * 0.45 and money - cost >= 400 then
 			return true, cost
 		end
 		return false, nil
@@ -2778,16 +2949,17 @@ end
 
 function B.trigger_reroll(way,cost)
 	local panel = shop.specials and shop.specials.reroll_panel
-	if cost==0 or ui.free_search:Get() then
-		if way~=1 or cost~=0 or not panel or not panel:IsValid() or not B.live_free_roll(panel,shop.specials.free_left) then return false end
-		return click(B.REROLL_JS_1,panel)
+	if way~=1 or not panel or not panel:IsValid() then return false end
+	local money=gold()
+	if not B.roll_enabled(cost,money) then return false end
+	if cost==0 then
+		if not B.live_free_roll(panel,shop.specials.free_left) then return false end
+	else
+		local now={}
+		B.read_reroll(now)
+		if not now.reroll_ready or now.reroll~=cost or now.reroll_panel~=panel then return false end
 	end
-	if not (panel and panel:IsValid()) then
-		panel = Panorama.GetPanelByName("DotaHud", false)
-	end
-	if not (panel and panel:IsValid()) then return false end
-	local js = (way == 2) and B.REROLL_JS_2 or B.REROLL_JS_1
-	return click(js,panel)
+	return click(B.REROLL_JS_1,panel)
 end
 
 -- JS helpers for socket picker (InventoryAugmentGrid):
@@ -2811,7 +2983,7 @@ try {
   }
 } catch (e) {}
 ]]
-
+B.CLICK_TOOL_JS=(B.CLICK_SOCKET_JS:gsub('p%.BHasClass%("EmptySocket"%)','!p.BHasClass("EmptySocket") && !p.BHasClass("Disabled")'))
 -- 2) Close the InventoryAugmentGrid prompt ("Choose a socket to apply this augment to") after placing an augment
 B.CLOSE_GRID_JS = [[
 try {
@@ -3037,10 +3209,11 @@ end
 -- A missing row is not evidence that all slots are occupied. An affix
 -- name without a resolved entity id is still an occupied socket.
 function B.socket_capacity(hero,counts,ids,by)
+	local eligible=use("assets.dc_augments").socket_host
 	local known,partial=false,false
 	for slot=0,5 do
 		local it=NPC.GetItemByIndex(hero,slot)
-		if it and Ability.GetName(it)~="item_moon_shard" then
+		if it and eligible(Ability.GetName(it)) then
 			local ix=Entity.GetIndex(it)
 			local n=ix and counts[ix]
 			if not n or n<0 or n>7 then partial=true
@@ -3183,6 +3356,15 @@ end
 function B.socket_blocks(hero,t,base)
 	local blocked={}
 	for key,v in pairs(base or {}) do blocked[key]=v end
+	if buyer.direct_parts and next(buyer.direct_parts) and not buyer.sale_blocked and ui.sell_weak:Get() then
+		for slot=0,5 do
+			local item=NPC.GetItemByIndex(hero,slot)
+			local row=item and buyer.direct_parts[Entity.GetIndex(item)]
+			if row and row.item==item and row.visit==buyer.visit and B.spare_part(row,shop.strategy,shop.counts,shop.offers) then
+				for i=0,7 do blocked[slot..":"..i]=true end
+			end
+		end
+	end
 	if not B.socket_holds then return blocked end
 	for item,row in pairs(B.socket_holds) do
 		for i,until_t in pairs(row) do if until_t<=t then row[i]=nil end end
@@ -3206,19 +3388,22 @@ local function socket_step()
 		local lib=B.AUG or use("assets.dc_augments")
 		local _,slotted,_,ids=lib.read_affix_manager(B.game_mode())
 		local actual=ids[p.item] and ids[p.item][p.socket]
-		if actual==p.id or (not actual and (p.receipt==p.id or B.scroll_host(p))) then
-			if not actual then B.hold_socket(p,t) end
+		local result=B.socket_result(p,actual,slotted)
+		if result=="recycled" or result=="lost" then
+			B.retire_socket(p,result)
+		elseif result then
+			if result=="landed" and not actual then B.hold_socket(p,t) end
 			B.slotted_affixes=B.slotted_affixes or {}
 			B.slotted_affixes[p.id]=true
-			B.trace_socket("shop-confirm",p.id,p.item..":"..p.socket)
+			B.trace_socket(result=="landed" and "shop-confirm" or "shop-redirect",p.id,p.item..":"..p.socket)
 			B._emp_sock_sig,B._npc_board_c,B._run_vec_c=nil,nil,nil
 			Log.Write("[Build] Подтверждена вставка примочки #"..p.id)
-		elseif not slotted[p.id] and not actual and B.socket_progress(p) then
+		elseif not actual and B.socket_progress(p) then
 			B.hold_socket(p,t)
 			B.bad_affixes=B.bad_affixes or {}
 			B.bad_affixes[p.id]=t
 			B.trace_socket("shop-grid-filled",p.id,p.item..":"..p.socket)
-		elseif not slotted[p.id] then
+		else
 			if t-p.sent<1.15 then
 				job.next=t+0.15
 				return
@@ -3369,19 +3554,20 @@ function B.check_loose_move(t,cur,slotted,ids)
 	if not pm then return false end
 	local id=pm.affix
 	local actual=ids[pm.item_idx] and ids[pm.item_idx][pm.sock_idx]
-	if id and pm.scroll and B.scroll_handles and B.scroll_handles[id] and B.scroll_handles[id]~=pm.scroll then
-		B.trace_socket("recycled-id",id,pm.item_idx)
+	local result=B.socket_result(pm,actual,slotted)
+	if result=="recycled" or result=="lost" then
+		B.retire_socket(pm,result)
 		B.pending_loose_move=nil
 		return true
 	end
-	local landed=id and (actual==id or (not actual and (pm.receipt==id or B.scroll_host(pm))))
-	local exact=id and (landed or slotted[id])
+	local landed=result=="landed"
+	local exact=landed or result=="elsewhere"
 	local elapsed=t-pm.sent_at
 	if not exact and elapsed<0.45 then return true end
 	local changed=not exact and (not id or not actual) and B.socket_progress(pm,actual,cur)
 	if exact or changed then
 		local confirmed=exact and id or actual
-		if not actual then B.hold_socket(pm,t) end
+		if not actual and result~="elsewhere" then B.hold_socket(pm,t) end
 		if confirmed then
 			B.slotted_affixes[confirmed]=true
 			if B.deferred_loose then B.deferred_loose[confirmed]=nil end
@@ -3393,7 +3579,7 @@ function B.check_loose_move(t,cur,slotted,ids)
 			-- entity ID. Suppress further blind sends for this inventory.
 			B.bad_affixes[id]=t
 		end
-		B.trace_socket(exact and "confirmed" or "grid-filled",confirmed,pm.item_idx..":"..pm.sock_idx)
+		B.trace_socket(landed and "confirmed" or exact and "redirected" or "grid-filled",confirmed,pm.item_idx..":"..pm.sock_idx)
 		B.pending_loose_move,B.need_hud_loose_click=nil,nil
 		B.hud_loose_tries,B.hud_loose_next,B.hud_request_until=0,t+0.5,nil
 		B._emp_sock_sig,B._npc_board_c,B._run_vec_c=nil,nil,nil
@@ -3597,7 +3783,7 @@ function B.try_auto_socket_loose(sync_only)
 		end
 		local hero = Heroes.GetLocal()
 		local item = hero and NPC.GetItemByIndex(hero, adv.target.cell.slot)
-		if not item then return end
+		if not item or item~=adv.target.item or not aug_lib.socket_host(Ability.GetName(item)) then return end
 		local sock = adv.target.sock
 		local dest=Entity.GetIndex(item)
 		local capacity=mgr_sock_counts[dest]
@@ -3685,7 +3871,7 @@ function B.try_auto_socket_loose(sync_only)
 						local sk_key = tostring(cell.slot) .. ":" .. tostring(sidx)
 						if it_c and cell.slot <= 5 and not blocks[sk_key] then
 							local ks = B.keep_score(it_nm, prof_s, v_s, nil)
-							if it_nm~="item_moon_shard" and ks > best_keep then
+							if aug_lib.socket_host(it_nm) and ks > best_keep then
 								best_keep = ks
 								best_sock = {item = it_c, slot = cell.slot, sock = sk}
 							end
@@ -3825,7 +4011,7 @@ function B.try_auto_socket_loose(sync_only)
 			local it_c = NPC.GetItemByIndex(hero, sl)
 			local ix=it_c and Entity.GetIndex(it_c)
 			if ix and not B.socket_probed[ix] and not blocks[sl..":0"] and mgr_sock_counts[ix]==nil and not (mgr_ids[ix] and mgr_ids[ix][0])
-				and Ability.GetName(it_c)~="item_moon_shard" then
+				and aug_lib.socket_host(Ability.GetName(it_c)) then
 				local ks = B.keep_score(Ability.GetName(it_c), prof_s, v_s, nil)
 				if ks > best_keep then
 					best_keep = ks
@@ -3992,6 +4178,7 @@ function B.try_auto_socket_loose(sync_only)
 				return
 			end
 		end
+		if NPC.GetItemByIndex(hero,chosen.slot)~=chosen.item or not aug_lib.socket_host(Ability.GetName(chosen.item)) then return end
 		local sock_idx = chosen.sock.index
 		if guessed_sock then B.socket_probed[Entity.GetIndex(chosen.item)]=true end
 		local source=guessed_sock and "unverified" or (mgr_sock_counts[Entity.GetIndex(chosen.item)] and "manager" or "hud")
@@ -4099,8 +4286,8 @@ end
 
 local function send_purchase(pick, way, money, forced_part)
 	if not B.spend_allowed(shop.strategy,pick,money,forced_part and forced_part.price) then return false end
-	if not B.plan_allows(shop.strategy,pick) or covered(pick)
-		or B.sword_covered(forced_part and forced_part.item or pick.part_item,shop.counts) then return false end
+	if not B.plan_allows(shop.strategy,pick,shop.counts) or covered(pick)
+		or B.sword_covered(forced_part and forced_part.item or pick.part_item,shop.counts,shop.strategy and shop.strategy.six) then return false end
 	if B.route_blocked(shop.strategy,pick,shop.counts,pick.kind=="part" or (forced_part and pick.cost and shop.money and pick.cost>shop.money)) then return false end
 	-- A teammate may have completed the aura since the cards were scored.
 	local blocked=B.purchase_block(pick.item,true) or (forced_part and B.purchase_block(forced_part.item,true))
@@ -4240,7 +4427,13 @@ local function send_purchase(pick, way, money, forced_part)
 		net.send("dark_carnival_purchase_enchantment_scroll", {{"purchase_index", pick.index}})
 		return true, nil
 	elseif pick.kind == "offer" and pick.index ~= nil then
-		if pick.item == "item_dark_carnival_socket_tool_upgrade" or pick.item == "item_dark_carnival_socket_tool_duplicate" then
+		buyer.before_offer=B.direct_parts(Heroes.GetLocal(),pick.item)
+		buyer.pending_cleanse=nil
+		if pick.item==B.CLEANSER then
+			buyer.pending_cleanse=B.cleanse_target()
+			if not buyer.pending_cleanse then return false,nil end
+		end
+		if pick.item==B.CLEANSER or pick.item == "item_dark_carnival_socket_tool_upgrade" or pick.item == "item_dark_carnival_socket_tool_duplicate" then
 			buyer.pending_tool = pick.item
 			buyer.pending_tool_aff = affix_set()
 		else
@@ -4302,7 +4495,7 @@ function B.manual_choice(money,final_s)
 	end
 	local save
 	for _,o in ipairs(shop.offers or {}) do
-		if B.keep_pin(o) and not B.sword_covered(o.item,shop.counts) and not buyer.skip[pick_key(o)] and not B.NEVER_BUY[o.item]
+		if B.keep_pin(o) and not B.sword_covered(o.item,shop.counts,shop.strategy and shop.strategy.six) and not buyer.skip[pick_key(o)] and not B.NEVER_BUY[o.item]
 			and not B.purchase_block(o.item) and not already_owned(o)
 			and B.all_parts_buyable(o) and B.slots_can_fit(o) then
 			local owned=math.max(B.card_part_counts(o),B.effective_owned_parts(o,shop.counts))
@@ -4353,6 +4546,10 @@ end
 local function finish_shopping(reason)
 	routines.unlock_parts(true)
 	buyer.done = true
+	buyer.review_seen={}
+	for _,o in ipairs(shop.offers or {}) do
+		if o.pinned and o.slot~=nil then buyer.review_seen[o.slot]=o.item end
+	end
 	buyer.active = nil
 	B.shop_done_at = os.clock()
 	local sh = use("assets.dc_shared")
@@ -4455,7 +4652,7 @@ local function log_shop_plan(money)
 			ctx.income and string.format(" доход ~%.0f",ctx.income) or "",
 			#skipped>0 and (" | пропуск "..table.concat(skipped,", ")) or "")
 	end
-	if #items==0 and (cap_n>=B.max_items_cap() or money>=3500) then
+	if (#items==0 and (cap_n>=B.max_items_cap() or money>=3500)) or B.is_final_shop() then
 		local cards={}
 		for _,o in ipairs(shop.offers or {}) do
 			if o.item then
@@ -4466,7 +4663,7 @@ local function log_shop_plan(money)
 		plan_msg=plan_msg.." | витрина "..table.concat(cards,", ")..string.format(
 			" | замена=%s бесплатно=%s готова=%s авто=%s только0=%s блок=%s",
 			tostring(sp.reroll),tostring(sp.free_left),tostring(sp.reroll_ready),
-			tostring(ui.auto_reroll:Get()),tostring(ui.free_search:Get()),tostring(buyer.reroll_blocked==true))
+			tostring(ui.auto_reroll:Get()),tostring(ui.roll_payment:Get()==0),tostring(buyer.reroll_blocked==true))
 	end
 	Log.Write(plan_msg)
 	local sh_bp = use("assets.dc_shared")
@@ -4555,7 +4752,7 @@ local function auto_buy()
 				or (rw.free_left==1 and (sp.reroll or 0)>0)
 		end
 		local gold_dropped = money < rw.gold
-		local paid_synced = (rw.cost or 0) <= 0 or gold_dropped or t >= rw.until_t
+		local paid_synced = (rw.cost or 0) <= 0 or gold_dropped
 		if (sig_changed and paid_synced) or gold_dropped then
 			local spent = math.max(0, rw.gold - money)
 			if (rw.cost or 0) == 0 and spent == 0 then
@@ -4577,12 +4774,6 @@ local function auto_buy()
 			return
 		elseif t < rw.until_t then
 			buyer.next = t + 0.30
-			return
-		elseif rw.way == 1 and (rw.cost or 0)>0 and not ui.free_search:Get() then
-			rw.way = 2
-			rw.until_t = t + 1.15
-			B.trigger_reroll(2,rw.cost)
-			buyer.next = t + 0.65
 			return
 		else
 			buyer.reroll_wait = nil
@@ -4628,7 +4819,7 @@ local function auto_buy()
 				Log.Write(string.format("[Build] Списано %dg (= цена реролла %dg вместо %s) — обновляем витрину лавки",
 					math.floor(spent), math.floor(rr_c), tostring(buyer.last_part_name or buyer.key or "?")))
 				if buyer.last_kind == "scroll" or (buyer.active and buyer.active.kind == "scroll") then buyer.socket = nil end
-				buyer.pending_tool, buyer.pending_tool_aff = nil, nil
+				buyer.pending_tool,buyer.pending_tool_aff,buyer.pending_cleanse,buyer.before_offer=nil,nil,nil,nil
 				buyer.misses, buyer.way, buyer.gold, buyer.expect_cost, buyer.shop_sig = 0, 1, nil, nil, nil
 				shop.next = 0
 				buyer.next = t + 0.45
@@ -4656,14 +4847,30 @@ local function auto_buy()
 			if sh_bb and sh_bb.push_log then sh_bb.push_log(buy_msg) end
 			buyer.misses, buyer.way = 0, 1
 			buyer.gold, buyer.expect_cost, buyer.shop_sig = nil, nil, nil
+			if buyer.last_kind=="offer" and buyer.before_offer and exp_c and math.abs(spent-exp_c)<=2 then
+				buyer.direct_parts=buyer.direct_parts or {}
+				for _,row in ipairs(buyer.before_offer) do
+					row.visit=buyer.visit
+					buyer.direct_parts[row.idx]=row
+				end
+			end
+			buyer.before_offer=nil
+			if buyer.pending_cleanse and (not exp_c or math.abs(spent-exp_c)>2) then
+				buyer.pending_tool,buyer.pending_cleanse,buyer.pending_tool_aff=nil,nil,nil
+			end
 			if buyer.pending_tool then
 				buyer.tool_job = {
-					tool = buyer.pending_tool,
+					tool = buyer.pending_tool, cleanse=buyer.pending_cleanse,
 					started = t,
 					until_t = t + 4.8,
 					clicked = false,
 					before_aff = buyer.pending_tool_aff or affix_set(),
 				}
+				if buyer.pending_cleanse then
+					buyer.cleanse_paid=buyer.cleanse_paid or {}
+					buyer.cleanse_paid[buyer.pending_cleanse.id]=true
+					buyer.pending_cleanse=nil
+				end
 				buyer.pending_tool, buyer.pending_tool_aff = nil, nil
 			end
 			if buyer.last_part_name == "item_aghanims_shard" then
@@ -4691,9 +4898,9 @@ local function auto_buy()
 			buyer.way = buyer.way + 1
 			buyer.gold = nil
 			buyer.craft_expect = nil
+			buyer.pending_tool,buyer.pending_tool_aff,buyer.pending_cleanse,buyer.before_offer=nil,nil,nil,nil
 			local max_way = buyer.active and 4 or (buyer.last_kind == "craft" and 4 or 2)
 			if buyer.way > max_way then
-				buyer.pending_tool,buyer.pending_tool_aff=nil,nil
 				local pinfo = buyer.last_part_name and string.format(" (id=%s, free=%d)", tostring(ITEM_IDS[buyer.last_part_name]), B.free_total_slots()) or ""
 				Log.Write("[Build] Не удалось купить " .. tostring(buyer.last_part_name or buyer.key) .. pinfo .. ", пропуск")
 				if buyer.active and buyer.active.partial and buyer.active.last_part_idx ~= nil then
@@ -4755,7 +4962,7 @@ local function auto_buy()
 			end
 			act.last_part_idx = nil
 		end
-		if covered(offer) or not B.plan_allows(shop.strategy,offer)
+		if covered(offer) or not B.plan_allows(shop.strategy,offer,shop.counts)
 			or (act.partial and not B.partial_useful(shop.strategy,offer,money,B.is_final_shop())) then
 			buyer.active,buyer.plan_logged,buyer.next=nil,false,t+0.12
 			return
@@ -4843,12 +5050,14 @@ local function auto_buy()
 	end
 	if not force_read_shop(t) then return end
 	money = shop.money or gold()
+	if money>0 and not buyer.visit_money then buyer.visit_money=money end
 	if work then work.planned,work.money=true,money end
 	log_shop_plan(money)
 
 	local cur_sig = B.socket_signature()
 	local final_s = B.is_final_shop()
 	if B.reserve_paid_part(t,money,final_s) then return end
+	if B.sell_spare_part(t) then return end
 	if final_s and buyer.final and (buyer.final.pending or buyer.final.bought) then
 		if scope.final_shop.step(t,money,pick_key) then return end
 		buyer.final.bought = nil
@@ -5086,10 +5295,10 @@ local function auto_buy()
 		end
 
 		local do_reroll, rcost = B.can_reroll(money, life, want_max_life)
-		if do_reroll and (not pick or rcost==0) then
+		if do_reroll then
 			local sig_before = B.shop_signature()
 			if B.trigger_reroll(1,rcost) then
-				if pick then Log.Write("[Build] Бесплатная замена перед покупкой альтернативы "..pick.item) end
+				if pick then Log.Write("[Build] Замена до покупки альтернативы "..tostring(pick.item or pick.kind)) end
 				if sh_act then
 					sh_act.shop_active_at = t
 					if sh_act.think_log then
@@ -5114,8 +5323,25 @@ local function auto_buy()
 			end
 		end
 	end
+	if not pick and final_s then
+		if B.last_shop_check(t,money,true) then return end
+		if life and ui.final_hearts:Get() and (ui.max_lives:Get() or ui.boss_lives:Get())
+			and ui.target_lives_boss:Get()>0 and not buyer.life_blocked and not buyer.skip[life_key] then
+			local check={}
+			B.read_lives(check,true)
+			local f=check.life
+			if f and f.price and f.price>0 and f.price<=money and check.measured_hearts
+				and f.filled>=life.filled and f.filled>=(B._life_visit_floor or 0)
+				and f.filled<(f.raw_total or 0) then pick=f end
+		end
+		if not pick then
+			local sp=shop.specials or {}
+			local ok,reason=B.roll_enabled(sp.reroll,money)
+			Log.Write(string.format("[Build] Финал: остаток %d, замена %s, %s, потрачено на поиск %d",
+				money,tostring(sp.reroll),ok and "нет подходящих слотов или кнопка недоступна" or reason,buyer.reroll_spent or 0))
+		end
+	end
 	if not pick then
-		if final_s and B.last_shop_check(t,money,true) then return end
 		local why = shop.save_target
 			and string.format("копим на %s (%d%s)", (shop.save_target.item or "?"):gsub("^item_", ""),
 				math.floor(shop.save_target.cost or 0), shop.save_target.pinned and ", закреплён" or "")

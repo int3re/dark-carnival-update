@@ -610,6 +610,7 @@ function B.plan_shop(options, money, state, prof, job)
 	end
 
 	local ctx=job.ctx
+	local reserve=B.finish_reserve(ctx,options,money,final_s)
 	local synth = {}
 	local active_slots_free = (state and state.free) or 0
 	local part_slots_free = active_slots_free + ((state and state.bp_free) or 0)
@@ -642,8 +643,12 @@ function B.plan_shop(options, money, state, prof, job)
 				or (final_s and (o.mult or 0) >= 0.78 and (o.gain or 0) > 0)
 			)
 			if want then
-				local part = mask or (B.next_unowned_part and B.next_unowned_part(o, nil, money, ctx))
-				local is_tiny_new = (owned_real_sy == 0) and (not o.is_boots_upgrade) and not (o.is_ach_relic or o.is_ach_relic_part)
+				-- Keep the quoted recipe cost available, then price the exact boot component we can still buy.
+				local boots_step = not final_s and B.boot_step(ctx,o,state.counts)
+				local budget = boots_step and reserve and reserve.craft and (money-reserve.amount) or money
+				local part = mask or (B.next_unowned_part and B.next_unowned_part(o, nil, budget, ctx))
+				if boots_step and part and B.part_priority(part)<0 then part=nil end
+				local is_tiny_new = not boots_step and (owned_real_sy == 0) and (not o.is_boots_upgrade) and not (o.is_ach_relic or o.is_ach_relic_part)
 					and part and B.is_raw_component(part.item) and (part.price or 0) < 900
 					and (cur_cap_sy >= cap_sy - 1 or money < (o.cost or 0) * 0.36)
 				if part and (not is_tiny_new) and (part.price or 0) > 0 and (part.price or 0) <= money then
@@ -666,8 +671,11 @@ function B.plan_shop(options, money, state, prof, job)
 						and o.aug_fit~="curse" and (part.price or 0)<=B.item_cost(part.item,0)*1.12 then
 						pw=math.max(pw,part.price+150)
 					end
+					if boots_step and part.price<=B.item_cost(part.item,0)*1.65 then
+						pw=math.max(pw,part.price+300)
+					end
 					if mask then pw=math.max(pw,part.price+450) end
-					local popt = { kind = "part", item = o.item, slot = o.slot, parts = mask and {part} or o.parts,
+					local popt = { kind = "part", item = o.item, slot = o.slot, parts = (mask or boots_step) and {part} or o.parts,
 						cost = part.price, tag = ptag, mult = o.mult, is_core = o.is_core,
 						is_ach_relic = o.is_ach_relic, is_ach_relic_part = o.is_ach_relic_part,
 						is_upgrade = (not final_s) or (o.is_upgrade == true), is_save_step = true, pinned = o.pinned, manual_pin = o.manual_pin,
@@ -723,7 +731,6 @@ function B.plan_shop(options, money, state, prof, job)
 			end
 		end
 	end
-	local reserve=B.finish_reserve(ctx,options,money,final_s)
 	if reserve and reserve.price>money then save_target=reserve.offer end
 	job.save_target = save_target
 
@@ -853,13 +860,13 @@ function B.plan_shop(options, money, state, prof, job)
 			-- rerolls available, hold back dumping gold on weak non-upgrade scrolls/parts so rerolls hunt item finishes first!
 			local phase_fin = B.build_phase(state, view)
 			local rr_avail = job.specials and job.specials.reroll_ready and (job.specials.reroll or 99999) <= money
-				and (not scope.ui.free_search:Get() or job.specials.reroll==0)
-			local hunt_upgrades_first = (phase_fin == "upgrade") and rr_avail and (B.shop_rerolls_done or 0) < 6 and money >= 2400
+				and B.roll_enabled(job.specials.reroll,money)
+			local hunt_upgrades_first = ui.roll_priority:Get()>0 and (phase_fin == "upgrade") and rr_avail and (B.shop_rerolls_done or 0) < 6 and money >= 2400
 			local free_tot_fin = B.free_total_slots and B.free_total_slots() or 0
 			local best_left, best_gain, finish, finish_value
 			for _, o in ipairs(options) do
 				if not o.order and not o.defer and o.cost and (o.cost > 0 or o.kind == "craft") and o.cost <= money then
-					local can_pick = not (hunt_upgrades_first and o.kind ~= "life" and o.kind ~= "craft" and not o.is_upgrade)
+					local can_pick = not (hunt_upgrades_first and not TOOL_GOLD[o.item] and not o.pinned and o.kind ~= "life" and o.kind ~= "craft" and not o.is_upgrade)
 					if can_pick then
 						if o.kind == "part" then
 							-- In the final shop, partial parts are ONLY useful if they equip into an active slot (0..5),
@@ -1197,7 +1204,13 @@ local function read_shop(need_plan)
 		shop.batch={dialog=scope.dialog,container=container,size=container:GetChildCount(),index=0,
 			phase="cards",plan=need_plan,cards={},pairs={},started=os.clock(),inv=B.inv_signature(),money=need_plan and gold() or 0}
 	end
-	return B.advance_shop()
+	local done=B.advance_shop()
+	-- Only the requesting buyer may commit. Keep the final validation of
+	-- the inventory, prices and panels even if planning took a single frame.
+	if not done and need_plan and (shop.frame_dt or 0)>=0.25 and shop.batch and shop.batch.phase=="ready" then
+		return B.advance_shop()
+	end
+	return done
 end
 --#endregion
 

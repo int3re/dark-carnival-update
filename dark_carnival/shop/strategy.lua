@@ -267,7 +267,8 @@ function B.saving_value(o,c,cash)
 	if c.round and c.round>0 and not o.is_ach_relic and not o.is_ach_relic_part then
 		if visits>math.min(3,13-c.round) then return nil end
 		if visits>1 and not o.is_upgrade and (c.boss or c.hurt or c.round<=3)
-			and not B.trident_part(c,o) and not B.wind_step(c,o) then
+			and not B.trident_part(c,o) and not B.wind_step(c,o) and not B.prism_step(c,o)
+			and not (visits<=2 and B.priority_part(c,o)) then
 			local part=o.parts and B.next_unowned_part(o,nil,cash,c)
 			if not part or not c.preferred[part.item] then return nil end
 		end
@@ -637,7 +638,7 @@ local function route_value(o,st,c,raw)
 	local offer=o.kind=="offer" and (grade or B.wind_step(c,o,st.counts))
 	if not (b and b.meta and id and (offer or (o.parts and not o.kind)) and price>0 and price<=(st.money or 0))
 		or raw<=-5000 or (st.free or 0)<1 or B.same_count(st.counts,id)>0 or B.is_banned_item(id,c.view)
-		or B.has_finished_parent_of(id,st.counts) or (o.tag or ""):find("trap")
+		or (B.has_finished_parent_of(id,st.counts) and not B.open_component(plan,id,st.counts)) or (o.tag or ""):find("trap")
 		or (o.tag or ""):find("ally_") then return end
 	local rank=b.meta_index[id]
 	local slot=c.six and c.six.by[id]
@@ -664,12 +665,22 @@ local function route_value(o,st,c,raw)
 		for _,aug in ipairs(o.augments or {}) do loss=loss+math.max(0,-(aug.worth or 0)) end
 		if loss<=300 then return price+640-loss,"affix" end
 	end
+	if B.boot_step(c,o,st.counts) and price<=B.item_cost(id,price)*1.25 then
+		return price+math.max(180,500+math.min(0,o.aug_total or 0)),"boots"
+	end
+	if B.prism_step(c,o,st.counts) and price<=B.item_cost(id,price)*1.25 then
+		return price+math.max(180,500+math.min(0,o.aug_total or 0)),"cooldown"
+	end
 	if B.wind_step(c,o,st.counts) and price<=B.item_cost(id,price)*1.25 then
 		return price+700,"wind_waker"
 	end
 	if id=="item_cyclone" and price<=3000 and o.aug_fit~="curse"
 		and (c.round>=10 or (b.hero=="ursa" and has_bonus(o,"ursa_enrage") and st.money-price>=2000)) then
 		return price+550,"dodge"
+	end
+	if grade==1 and plan.visits>0 and price<=B.item_cost(id,price)*1.12
+		and not c.spike and (o.mult or 0)>=0.85 and B.priority_part(c,o,st.counts) then
+		return price+180,"meta_part"
 	end
 	-- A complete intermediate often has poor standalone stats. Count the
 	-- investment only while an unfinished recipe and a spare slot exist.
@@ -682,13 +693,14 @@ end
 
 function B.shop_gain(o,st,ctx,trial)
 	o.plan_reason=nil
-	if B.sword_covered(o.item,st.counts) or B.sword_covered(o.part_item,st.counts) then
+	if B.sustain_conflict(ctx,o,st.counts) then o.defer="covered";return -9999 end
+	if B.sword_covered(o.item,st.counts,ctx and ctx.six) or B.sword_covered(o.part_item,st.counts,ctx and ctx.six) then
 		o.defer="sword_owned";return -9999
 	end
 	if B.plan_covered(ctx,o,st.counts) then o.defer="covered_part";return -9999 end
 	if B.excluded(o.item) or B.excluded(o.part_item) then o.defer="user_ban";return -9999 end
 	local raw,rep=o.worth(st,trial and o or nil)
-	if not B.plan_allows(ctx,o) then o.defer=B.purchase_block(o.item) or "strict";return -9999 end
+	if not B.plan_allows(ctx,o,st.counts) then o.defer=B.purchase_block(o.item) or "strict";return -9999 end
 	if not raw then return -9999,rep end
 	-- The achievement bonus must never pay for displacing a finished core.
 	if (o.is_ach_relic or o.is_ach_relic_part) and type(rep)=="table" and not rep.raw and (rep.cost or 0)>=1500 then
@@ -804,9 +816,42 @@ local function refresh_shop(need_plan)
 	else
 		shop.next = now + 2.5
 	end
+	return true
+end
+
+function B.review_shop_pins()
+	local enabled=selfplay_on() and ui.auto_pin:Get() and not B.is_final_shop()
+	if not refresh_shop(enabled) or not enabled then return end
+	if not shop.strategy or not shop.money or shop.money<0 then return end
+	buyer.review_seen=buyer.review_seen or {}
+	B.manage_pins(shop.money,nil,buyer.review_seen)
+end
+
+-- In a stalled shop spend updates on purchases and receipts only. Keep the
+-- user's overlay settings and restore drawing after a sustained recovery.
+local function shop_frames(delta)
+	local visit=scope.dialog and scope.dialog.npc==scope.SHOPKEEPER and scope.dialog.opened
+	if not visit or visit~=shop.light_visit then
+		shop.light_visit,shop.fast_frames,shop.next_affix_sync=nil,nil,nil
+	end
+	if not visit then return end
+	if delta>=0.25 then
+		if not shop.light_visit then
+			Log.Write(string.format("[Build] Кадр %.0f мс. Приостанавливаю подсказки лавки до восстановления FPS",delta*1000))
+		end
+		shop.light_visit,shop.fast_frames=visit,0
+		routines.slow_shop_frame=math.max(routines.slow_shop_frame or 0,delta)
+	elseif shop.light_visit then
+		shop.fast_frames=(delta>0 and delta<0.08) and (shop.fast_frames+1) or 0
+		if shop.fast_frames>=12 then
+			shop.light_visit,shop.fast_frames,shop.next_affix_sync=nil,nil,nil
+			shop._draw_c=nil
+		end
+	end
 end
 
 function B.release_shop()
+	shop.light_visit,shop.fast_frames,shop.next_affix_sync=nil,nil,nil
 	B._ally_aura_c=nil
 	if shop.peak_ms then
 		shop.report_perf(string.format("visit peak %.2f ms (%s)",shop.peak_ms,shop.peak_phase or "?"))
@@ -863,13 +908,21 @@ function build.OnUpdate()
 	B._last_upd_t=t_upd
 	-- A background window can update just once per second. Give each callback
 	-- more work only when there is time, preserving small slices at normal FPS.
-	shop.frame_dt=(delta>0 and delta<=3.0) and delta or 0
+	-- A gap above three seconds is still a slow frame. Resetting to zero
+	-- would expire every unfinished scan before the next callback.
+	shop.frame_dt=math.min(3,math.max(0,delta))
+	shop_frames(delta)
 	local hero=Heroes.GetLocal()
 	if B.inventory_due and t_upd>=B.inventory_due then
 		B.inventory_due=nil
 		-- Give a multi-frame HUD scan time to finish even during a stream of updates.
 		B.inventory_resume=t_upd+1.0
-		shop.next,shop.batch,shop.plan_tick=0,nil,nil
+		shop.next,shop.plan_tick,shop.next_affix_sync=0,nil,nil
+		-- An inventory notification is not necessarily a change. The final
+		-- validation still rejects stale prices, panel rows and item handles.
+		if not (shop.light_visit and shop.batch and shop.batch.inv==B.inv_signature()) then
+			shop.batch=nil
+		end
 	end
 	if buyer.sale and B.settle_sale(t_upd) and scope.dialog and scope.dialog.npc==scope.SHOPKEEPER then
 		B.shop_heartbeat(t_upd)
@@ -905,8 +958,10 @@ function build.OnUpdate()
 			local started=shop.profile_start()
 			B.advance_shop()
 			shop.profile_finish("read",started)
-			return
-		else
+			-- At low FPS let auto_buy validate the snapshot this frame.
+			if shop.frame_dt<0.25 or not shop.batch or not shop.batch.plan or shop.batch.phase~="ready" then return end
+		end
+		if shop.batch and shop.batch.phase=="ready" then
 			if shop.batch.plan and (buyer.socket or buyer.tool_job or t_upd<(buyer.next or 0)) then
 				shop.batch=nil
 			else
@@ -924,14 +979,16 @@ function build.OnUpdate()
 	B._upd_next = t_upd + (active_b and 0.08 or 0.14)
 	shop.profile_enabled = ui.profile:Get()
 	recover_dialog()
-	update_sockets()
+	if not shop.light_visit or buyer.socket or buyer.tool_job or B.pending_loose_move or B.close_grid_plan then
+		update_sockets()
+	end
 	local is_shop = shop_open()
 	if not is_shop and shop.state and (not scope.dialog or scope.dialog.npc~=scope.SHOPKEEPER) then B.release_shop() end
 	if not (scope.dialog and is_shop) then publish_npc_pick() end
 	-- the socket prompt may replace the shop view, so this runs whether or not the shop reads open
 	B.tick_close_grid()
 	if is_shop and pve_shared.shop_reviewing and pve_shared.shop_reviewing() then
-		refresh_shop(false)
+		B.review_shop_pins()
 		return
 	end
 	local buying = is_shop and selfplay_on()
@@ -953,9 +1010,11 @@ function build.OnUpdate()
 			buyer.missing_balance_since=nil
 			buyer.swaps, buyer.next_swap_t = 0, 0
 			buyer.sale,buyer.sale_blocked=nil,nil
+			buyer.direct_parts,buyer.before_offer,buyer.pending_cleanse=nil,nil,nil
 			B.reroll_visit(B.current_round(),Heroes.GetLocal(),GameRules.GetGameTime())
 			buyer.reroll_wait,buyer.reroll_blocked,buyer.rechecked=nil,false,nil
 			buyer.pin_tries, buyer.pin_next, buyer.last_mode, buyer.part_pin = {}, 0, nil, nil
+			buyer.review_seen=nil
 			buyer.last_life_filled = 0
 			B._life_visit_id, B._life_visit_floor = scope.dialog.opened, 0
 			B._life_probe_key, B._life_probe_val, B._life_probe_ready_at, B._life_log_sig = nil, nil, 0, nil
@@ -965,12 +1024,16 @@ function build.OnUpdate()
 	end
 	-- auto_buy reads the current offers on every decision. The periodic
 	-- reader is for browsing only, never simulate purchases twice.
-	if is_shop and (not buying or buyer.done) then refresh_shop(not buying and ui.adaptive:Get()) end
+	if buying and buyer.done then B.review_shop_pins()
+	elseif is_shop and not buying then refresh_shop(ui.adaptive:Get()) end
 	if buying then
 		auto_buy()
 		-- Never click sockets or send Cancel/CloseGrid from loose auto-socketing while shop is open
 		-- (that dismissed the shop before auto_buy could even make its first purchase!). Sync affixes only.
-		B.try_auto_socket_loose(true)
+		if not shop.light_visit or B.pending_loose_move or t_upd>=(shop.next_affix_sync or 0) then
+			B.try_auto_socket_loose(true)
+			if shop.light_visit then shop.next_affix_sync=t_upd+4 end
+		end
 	elseif selfplay_on() and not buyer.socket and not buyer.tool_job then
 		B.try_swap_backpack()
 		if not B.pending_swap then B.try_auto_socket_loose(false) end
@@ -979,6 +1042,8 @@ end
 
 function build.OnDraw()
 	if not ui.enable:Get() or not in_mode() then return end
+	if shop.light_visit and scope.dialog and scope.dialog.npc==scope.SHOPKEEPER
+		and scope.dialog.opened==shop.light_visit and not (GameRules.IsPaused and GameRules.IsPaused()) then return end
 	local wheel=pve_shared.socket_wheel_at
 	if wheel and not pve_shared.in_airlock and math.abs(GameRules.GetGameTime()-wheel)<1.25 then return end
 	if not Heroes.GetLocal() then return end
@@ -990,7 +1055,8 @@ function build.OnDraw()
 	if not scope.dialog then return end
 	if shop_open() then
 		-- Only run DOM read_shop() inside OnDraw when game is paused (OnUpdate isn't ticking)
-		if os.clock() - (B._last_upd_t or 0) > 0.35 and not (shop.batch and shop.batch.plan) then
+		if os.clock() - (B._last_upd_t or 0) > 0.35 and not (shop.batch and shop.batch.plan)
+			and (not B._last_upd_t or not GameRules.IsPaused or GameRules.IsPaused()) then
 			refresh_shop(false)
 		end
 		draw_shop()
@@ -1012,6 +1078,7 @@ function build.OnGameEnd()
 	shop.visit, shop.plan_visit, shop.plan_tick, shop.next, buyer.visit = nil, nil, nil, 0, nil
 	B._gs_val, B._gs_next = nil, nil
 	buyer.sale,buyer.sale_blocked,B.inventory_due,B.inventory_resume=nil,nil,nil,nil
+	buyer.direct_parts,buyer.before_offer,buyer.pending_cleanse,buyer.cleanse_paid=nil,nil,nil,nil
 	scope.sizes, scope.sizes_n = {}, 0
 	B.room,B.sample_at,shop.strategy,B._gm_scan,B._npc_board_c=nil,nil,nil,nil,nil
 	B.departure,B.income,B.route,B.branch=nil,nil,nil,nil
@@ -1033,6 +1100,7 @@ function build.OnGameEnd()
 	B.bad_affix_fails, B.perm_bad_affixes, B.need_hud_loose_click, B.hud_loose_next = {}, {}, nil, 0
 	B.bad_sock_slots, B.sock_slot_fails = {}, {}
 	B.shop_done_at = nil
+	buyer.review_seen=nil
 	B.shard_bought_at = nil
 	B._life_log_sig, B._life_log_t = nil, nil
 	B._in_mode_t, B._recover_next, B._upd_next, B._find_next = nil, nil, nil, nil

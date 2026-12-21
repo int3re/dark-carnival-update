@@ -1,6 +1,13 @@
 return function()
 -- runtime blackboard shared between self-play and helper modules
 local shared = {}
+
+-- Keyboard focus belongs to chat, console, shop or a modal dialog.
+function shared.input_captured()
+	return Input and ((Input.IsInputCaptured and Input.IsInputCaptured())
+		or (Input.IsPopupOpen and Input.IsPopupOpen())) or false
+end
+
 function shared.souvenir_npc(name)
     return type(name)=="string" and (name:find("door_prize",1,true)
         or name:find("crumpy",1,true) or name:find("souvenir_dealer",1,true))~=nil

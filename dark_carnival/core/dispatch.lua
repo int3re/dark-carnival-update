@@ -49,7 +49,6 @@ function tick.wait_for_dashboard(t)
 	return false
 end
 
-local __err_at = {}
 -- Time per handler: one call over 50 ms is written to the log (once in 5 s each), and so is a handler that
 -- took more than a tenth of the time over 5 s in all (many cheap calls). Which module slows the game had
 -- to be guessed until the eighteenth test (the shop at 1 FPS).
@@ -88,25 +87,36 @@ for name in pairs(__names) do
 			end
 			if t0 - __perf.from >= 5 then
 				local span = t0 - __perf.from
+				local shop_gap=tick.slow_shop_frame
+				local elapsed,slowest,peak=0,"-",0
 				for k, total in pairs(__perf.busy) do
+					if shop_gap then
+						elapsed=elapsed+total
+						if total>peak then peak,slowest=total,k end
+					end
 					if total > span * 0.1 then
 						Log.Write(string.format("[DarkCarnival] busy: %s %.0f ms over %.0f s (%d calls)", k, total * 1000, span,
 							__perf.calls[k] or 0))
 					end
 				end
+				if shop_gap then
+					Log.Write(string.format("[Build Helper Perf] max gap %.0f ms, handlers %.0f ms / %.1f s, top %s %.0f ms, build updates %d, draws %d",
+						shop_gap*1000,elapsed*1000,span,slowest,peak*1000,__perf.calls["build.OnUpdate"] or 0,__perf.calls["build.OnDraw"] or 0))
+					tick.slow_shop_frame=nil
+				end
 				__perf.busy, __perf.calls, __perf.from = {}, {}, t0
 			end
 			if not ok then
-				-- the same error every frame would flood the log: one line per handler every 5 seconds
-				local t = os.clock()
-				if t >= (__err_at[pair[1]] or 0) then
-					__err_at[pair[1]] = t + 5
-					Log.Write("[DarkCarnival] Error in " .. pair[1] .. " [int3re " .. tostring(scope.DC_VERSION) .. "] " .. tostring(r))
+				-- One signature per handler. Rate-limit changing messages during a failure.
+				local message = tostring(r)
+				if message ~= pair.failure and t0 >= (pair.retry_log or 0) then
+					pair.failure, pair.retry_log = message, t0 + 5
+					Log.Write("[DarkCarnival] Error in " .. key .. " [int3re " .. tostring(scope.DC_VERSION) .. "] " .. message)
 				end
-			elseif r == false then
-				result = false
-			elseif r == true and result == nil then
-				result = true
+			else
+				if pair.failure then pair.failure, pair.retry_log = nil, nil end
+				if r == false then result = false
+				elseif r == true and result == nil then result = true end
 			end
 		end
 		if name == "OnUpdate" then

@@ -457,7 +457,8 @@ function fight.cast_spell(ability, ctx)
 		or ab_nm_chk == "crystal_maiden_brilliance_aura_dc"
 		or ab_nm_chk == "axe_counter_helix" or ab_nm_chk == "axe_counter_helix_dc"
 		or ab_nm_chk == "legion_commander_overwhelming_odds" or ab_nm_chk == "legion_commander_overwhelming_odds_dc"
-		or ab_nm_chk == "legion_commander_press_the_attack" or ab_nm_chk == "legion_commander_gladiators_unite"
+		or ab_nm_chk == "legion_commander_press_the_attack" or ab_nm_chk == "legion_commander_press_the_attack_dc"
+		or ab_nm_chk == "legion_commander_gladiators_unite" or ab_nm_chk == "legion_commander_gladiators_unite_dc"
 		or ab_nm_chk == "legion_commander_duel" then return false end
 	if ab_nm_chk == "shredder_chakram" or ab_nm_chk == "shredder_chakram_2" or ab_nm_chk == "shredder_twisted_chakram" then
 		return false

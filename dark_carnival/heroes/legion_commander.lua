@@ -4,6 +4,10 @@ local dist, has, B_UNIT, B_POINT = scope.dist, scope.has, scope.B_UNIT, scope.B_
 local B_NO_TARGET, MUTED, ready, mark = scope.B_NO_TARGET, scope.MUTED, scope.ready, scope.mark
 local cast_route_ok, special, is_dc_boss_name, MAGIC_IMMUNE = scope.cast_route_ok, scope.special, scope.is_dc_boss_name, scope.MAGIC_IMMUNE
 
+local press_names={"legion_commander_press_the_attack_dc","legion_commander_press_the_attack"}
+local odds_names={"legion_commander_overwhelming_odds_dc","legion_commander_overwhelming_odds"}
+local arena_names={"legion_commander_gladiators_unite","legion_commander_gladiators_unite_dc"}
+
 function fight.lc_item_managed(iname)
 	return iname == "item_berserkers_sabatons"
 		or iname == "item_armlet"
@@ -126,9 +130,9 @@ function fight.legion_burst_items(hero, ctx, allow_fn, spell_enabled)
 	if fired < 3 and not ctx.dodge_pending and not ctx.exit_rush and not ctx.trapped and not ctx.spotlight
 		and (n350 >= 1 or d_foc <= 320) and (ctx.hp or 1) >= 0.48 and not ctx.kiting
 		and NPC.GetItem(hero, "item_mask_of_madness", true) then
-		local pta_m = hb.find_ab(hero, {"legion_commander_press_the_attack"}, spell_enabled)
-		local oo_m = hb.find_ab(hero, {"legion_commander_overwhelming_odds_dc", "legion_commander_overwhelming_odds"}, spell_enabled)
-		local ult_m = hb.find_ab(hero, {"legion_commander_gladiators_unite"}, spell_enabled)
+		local pta_m = hb.find_ab(hero, press_names, spell_enabled)
+		local oo_m = hb.find_ab(hero, odds_names, spell_enabled)
+		local ult_m = hb.find_ab(hero, arena_names, spell_enabled)
 		local spells_ready = (pta_m and ready(hero, pta_m)) or (oo_m and ready(hero, oo_m))
 			or (ult_m and ready(hero, ult_m) and precious_ok(ctx))
 		if not spells_ready then
@@ -140,7 +144,7 @@ end
 
 local function eligible(u)
 	return u.visible ~= false and not u.decoy and not u.attack_only and not u.prio_destroy
-		and u.npc and Entity.IsAlive(u.npc) and (u.hp or 1) > 0
+		and u.npc and Entity.IsEntity(u.npc) and Entity.IsAlive(u.npc) and not Entity.IsDormant(u.npc) and (u.hp or 1) > 0
 end
 
 -- A high weight, captain, ancient or lone hero does not make an encounter boss.
@@ -150,20 +154,32 @@ local function stage_boss(u)
 		or name:find("dark_carnival_boss", 1, true) or name:find("puppet_king", 1, true)
 end
 
-local function control(unit)
+-- In the event variant strong dispel is an upgrade. A second heal
+-- is useful only when we can also clear a new disable.
+local function control(unit, strong)
 	local m = Enum.ModifierState
 	local function state(flag) return flag and NPC.HasState(unit, flag) end
-	if NPC.IsStunned(unit) or state(m.MODIFIER_STATE_HEXED) or state(m.MODIFIER_STATE_FEARED)
-		or state(m.MODIFIER_STATE_TAUNTED) then return 4 end
+	if strong and (NPC.IsStunned(unit) or state(m.MODIFIER_STATE_HEXED)
+		or state(m.MODIFIER_STATE_TAUNTED)) then return 4 end
+	if state(m.MODIFIER_STATE_FEARED) then return 4 end
 	if state(m.MODIFIER_STATE_SILENCED) or state(m.MODIFIER_STATE_ROOTED) then return 3 end
 	if state(m.MODIFIER_STATE_DISARMED) then return 2 end
 	return 0
 end
 
+function fight.press_target(pta,unit)
+	local strong=Ability.GetName(pta)==press_names[2] or special(pta,{"strong_dispel"})>0
+	local cc=control(unit,strong)
+	if cc>0 then return cc end
+	if hb.has_mod(unit,"modifier_legion_commander_press_the_attack")
+		or hb.has_mod(unit,"modifier_legion_commander_press_the_attack_dc") then return nil end
+	return 0
+end
+
 -- Strong dispel takes priority over routine regeneration. Never chase an ally to cast.
-function fight.legion_rescue(hero, ctx, allow_fn)
-	local pta = hb.find_ab(hero, {"legion_commander_press_the_attack"}, allow_fn)
-	if not pta or not ready(hero, pta) then return false end
+function fight.legion_rescue(hero, ctx, allow_fn, frontline, barrier_cost)
+	local pta = hb.find_ab(hero, press_names, allow_fn)
+	if not hb.ready_ok(hero,pta,ctx,true) then return false end
 	local hx, hy = origin(hero)
 	local range = hb.ab_range(hero, pta, 700)
 	local team = Entity.GetTeamNum(hero)
@@ -175,8 +191,8 @@ function fight.legion_rescue(hero, ctx, allow_fn)
 		local x, y = origin(mate)
 		if dist(hx, hy, x, y) > range then return end
 		local hp = Entity.GetHealth(mate) / math.max(1, Entity.GetMaxHealth(mate))
-		local cc = control(mate)
-		if cc==0 and hb.has_mod(mate,"modifier_legion_commander_press_the_attack") then return end
+		local cc = fight.press_target(pta,mate)
+		if not cc then return end
 		local pressure = ctx.units and hb.enemies_in(ctx.units,x,y,420) or 0
 		local burn=0
 		if pyre and ctx.units then
@@ -187,14 +203,21 @@ function fight.legion_rescue(hero, ctx, allow_fn)
 				burn=(regen+0.01*Entity.GetMaxHealth(mate))*math.min(6,contact)
 			end
 		end
-		if cc==0 and hp>0.65 and (burn==0 or (ctx.mana or 1)<0.28) then return end
+		-- Start regeneration before the next melee exchange. A dispel or a
+		-- wounded ally still outranks this early cast, including with Pyrebrand.
+		local early=frontline and mate==hero and hp>0.65 and hp<=0.82 and fight.can_heal(hero)
+		if cc==0 and hp>0.65 then
+			if not early and (burn==0 or (ctx.mana or 1)<0.28) then return end
+			if barrier_cost and fight.order_mana(hero,ctx)<barrier_cost+(Ability.GetManaCost(pta) or 0) then return end
+		end
 		local rank = cc * 2 + (hp <= 0.25 and 3 or 0) + 1 - hp + math.min(pressure,3)*0.04
-		if hp>0.65 and cc==0 then rank=0.28*burn/(burn+80) end
+		if hp>0.65 and cc==0 then rank=early and 0.30 or 0.28*burn/(burn+80) end
 		if not best or rank > score then best, score, urgent = mate, rank, cc > 0 or hp <= 0.25 end
 	end
 	consider(hero)
 	for _, mate in ipairs(fight.heroes()) do if mate ~= hero then consider(mate) end end
 	if not best or (not urgent and ctx.max_cast_point and (Ability.GetCastPoint(pta, false) or 0) > ctx.max_cast_point) then return false end
+	if best==hero and frontline and not urgent and ctx.hp>0.65 then ctx.aim_log=" press=frontline" end
 	local beh = hb.ab_beh(pta)
 	if has(beh, B_POINT) and not has(beh, B_UNIT) then
 		local x, y = origin(best)
@@ -234,50 +257,138 @@ local function cluster(hero, units, radius, reach, delay)
 	return mx,my,hits,boss
 end
 
+-- Odds in the event is centered on Legion. Count once at the cast point.
+-- Weight and captain status do not turn a single creep into a pack.
+local function contact(hero,units,t,radius,delay)
+	local x,y=origin(hero)
+	local count,near,melee,first=0,0,false,nil
+	for _,u in ipairs(units) do
+		local dx,dy=u.x-x+(u.vx or 0)*delay,u.y-y+(u.vy or 0)*delay
+		local d2=dx*dx+dy*dy
+		if d2<=radius*radius and eligible(u)
+			and fight.expected_health(u,Entity.GetHealth(u.npc),t,delay)>0 then
+			count,first=count+1,first or u
+			if d2<=420*420 then near=near+1 end
+			if d2<=220*220 then melee=true end
+		end
+	end
+	return count,melee and near>=3,count==1 and stage_boss(first)
+end
+
+-- Only deaths inside the ring pay out. Count live creeps at cast time,
+-- keep Legion inside, and do not spend a long cooldown on a distant spawn.
+local function arena_plan(hero,ctx,ult,t,delay)
+	local r=special(ult,{"radius","arena_radius"})
+	if r<280 or r>1400 then r=625 end
+	local reach=math.max(0,math.min(hb.ab_range(hero,ult,500)-8,r-125))
+	local level=math.min(3,math.max(1,Ability.GetLevel(ult)))
+	local cap=special(ult,{"permanent_bonus_damage_max"})
+	local creep=special(ult,{"bonus_damage_per_unit"})
+	local captain=special(ult,{"bonus_damage_per_captain"})
+	if cap==0 then cap=3+3*level end
+	if creep==0 then creep=1 end
+	if captain==0 then captain=4*level end
+	local duration=special(ult,{"duration"})
+	if duration<3 or duration>30 then duration=12 end
+	local opening=ctx.wave_age and ctx.wave_age<4
+	local ending=not opening and ctx.wave_left and ctx.wave_left<=duration+3
+	local hx,hy=origin(hero)
+	local group,near={},0
+	local inner=r-42
+	local contact=math.min(500,inner)
+	for _,u in ipairs(ctx.units) do
+		local vx,vy=u.vx or 0,u.vy or 0
+		local x,y=u.x+vx*delay,u.y+vy*delay
+		local d2=(x-hx)^2+(y-hy)^2
+		if d2<=(reach+inner)^2 and fight.volley_target(u,true) and not u.hero and not stage_boss(u) then
+			local hp=Entity.GetHealth(u.npc)
+			if fight.expected_health(u,hp,t,delay)>0 then
+				local major=(u.name or NPC.GetUnitName(u.npc) or ""):find("captain",1,true)
+				local close=d2<=contact^2 and (u.x-hx)^2+(u.y-hy)^2<=contact^2
+				if close then near=near+1 end
+				local reward=major and captain or creep
+				group[#group+1]={x=x,y=y,vx=0,vy=0,hull=0,weight=reward+0.01,
+					reward=reward,near=close,major=major,fx=x+vx*0.55,fy=y+vy*0.55,
+					dying=fight.expected_health(u,hp,t,delay+0.55)<=0}
+			end
+		end
+	end
+	if #group<4 or near<3 then return end
+	-- Use per-cast permanent damage as the normal goal. A large wave is
+	-- valuable even after the cap, since excess damage lasts for this room.
+	local picked
+	local function worth_casting(x,y,hits)
+		if hits<4 then return false end
+		local n,close,gain,leaders=0,0,0,0
+		for _,p in ipairs(group) do
+			if (p.x-x)^2+(p.y-y)^2<=inner^2 and (p.dying or (p.fx-x)^2+(p.fy-y)^2<=r^2) then
+				n,gain=n+1,gain+p.reward
+				if p.near then close=close+1 end
+				if p.major then leaders=leaders+1 end
+			end
+		end
+		if n<4 or close<3 then return false end
+		if opening and (n<8 or close<5) then return false end
+		if not ending and (gain<cap or (leaders==0 and n<6)) then return false end
+		picked={x=x,y=y,r=r,duration=duration,count=n,close=close,gain=gain,cap=cap}
+		return true
+	end
+	fight.best_circle(hx,hy,group,inner,reach,0,nil,false,nil,worth_casting)
+	return picked
+end
+
 function hb.legion(hero, ctx, allow_fn)
 	local units = ctx.units
-	local saved, cp, instant = fight.legion_rescue(hero, ctx, allow_fn)
-	if saved then return true, cp, instant end
-	if not units or #units == 0 then return false end
+	if not units or #units==0 then return fight.legion_rescue(hero,ctx,allow_fn) end
 	local t = GameRules.GetGameTime()
+	local oo=hb.find_ab(hero,odds_names,allow_fn)
+	local can_odds,delay=hb.ready_ok(hero,oo,ctx)
+	local beh=can_odds and hb.ab_beh(oo) or 0
+	local point=has(beh,B_POINT) and not has(beh,B_NO_TARGET)
+	local radius=can_odds and hb.radius(oo,600) or 600
+	local count,frontline,boss=0,false,false
+	if can_odds or (ctx.hp>0.65 and ctx.hp<=0.82 and #units>=3) then
+		count,frontline,boss=contact(hero,units,t,radius,delay or 0.2)
+	end
+	frontline=frontline and ctx.hp<=0.82 and not ctx.dodge_only and not ctx.dodge_pending
+		and not ctx.exit_rush and not ctx.spotlight and (not ctx.wave_left or ctx.wave_left>1.5)
+	local barrier_cost
+	if frontline and can_odds and not point and ((NPC.HasShard and NPC.HasShard(hero))
+		or NPC.HasModifier(hero,"modifier_item_aghanims_shard")
+		or NPC.HasModifier(hero,"modifier_item_aghanims_shard_consumed")) then
+		barrier_cost=Ability.GetManaCost(oo) or 0
+	end
+	local saved,cp,instant=fight.legion_rescue(hero,ctx,allow_fn,frontline,barrier_cost)
+	if saved then return true,cp,instant end
+	if ctx.dodge_only then return false end
 	local active = fight.lc_arena and fight.lc_arena.owner==hero and t < fight.lc_arena.until_t
-	local ult = hb.find_ab(hero, {"legion_commander_gladiators_unite","legion_commander_gladiators_unite_dc"}, allow_fn)
+	local ult = hb.find_ab(hero, arena_names, allow_fn)
 	-- Establish the arena before using AoE, so kills can earn permanent damage.
 	if #units>=4 and ult and not active and not ctx.exit_rush and not ctx.dodge_pending
-		and not ctx.kiting and (not ctx.wave_left or ctx.wave_left>1.5) and ready(hero,ult) then
-		local delay = Ability.GetCastPoint(ult, false) or 0.3
-		if not ctx.max_cast_point or delay <= ctx.max_cast_point then
-			local r = special(ult, {"radius", "arena_radius"})
-			if r < 280 or r > 900 then r = 625 end
-			local reach = math.max(0, math.min(hb.ab_range(hero, ult, 500) - 8, r - 125))
-			local x,y,count = cluster(hero, units, r - 42, reach, delay)
-			if x and count>=4 and hb.future_hits(units,x,y,r,delay+0.45)>=3 then
-				local duration = special(ult, {"duration"})
-				if duration < 3 or duration > 25 then duration = 12 end
-				local ok, cast, inst = hb.cast_pos(ult, x, y, ctx)
-				if ok then
-					fight.lc_arena = {owner=hero, x=x, y=y, r=r, radius=r,
-						center=Vector(x,y,Entity.GetAbsOrigin(hero).z), until_t=t+delay+duration,
-						ability=ult, started=t, verify_at=t+delay+0.65}
-					return true, cast, inst
-				end
+		and not ctx.kiting and not ctx.spotlight and (not ctx.wave_left or ctx.wave_left>2)
+		and (not barrier_cost or fight.order_mana(hero,ctx)>=barrier_cost+(Ability.GetManaCost(ult) or 0)) then
+		local ready_ult,cast_time=hb.ready_ok(hero,ult,ctx)
+		local plan=ready_ult and arena_plan(hero,ctx,ult,t,cast_time)
+		if plan then
+			local ok,cast,inst=hb.cast_pos(ult,plan.x,plan.y,ctx)
+			if ok then
+				fight.lc_arena={owner=hero,x=plan.x,y=plan.y,r=plan.r,radius=plan.r,
+					center=Vector(plan.x,plan.y,Entity.GetAbsOrigin(hero).z),until_t=t+cast_time+plan.duration,
+					ability=ult,started=t,verify_at=t+cast_time+0.65}
+				ctx.aim_log=string.format(" arena=%d close=%d potential=%g cap=%g age=%.1f left=%s",
+					plan.count,plan.close,plan.gain,plan.cap,ctx.wave_age or -1,tostring(ctx.wave_left))
+				return true,cast,inst
 			end
 		end
 	end
 
-	local oo = hb.find_ab(hero, {"legion_commander_overwhelming_odds_dc", "legion_commander_overwhelming_odds"}, allow_fn)
-	if oo and ready(hero, oo) then
-		local delay = Ability.GetCastPoint(oo, false) or 0
-		if not ctx.max_cast_point or delay <= ctx.max_cast_point then
-			local beh = hb.ab_beh(oo)
-			local point = has(beh, B_POINT) and not has(beh, B_NO_TARGET)
-			local rad = special(oo, {"radius", "aoe_radius"})
-			if rad < 280 or rad > 1000 then rad = 550 end
-			local x,y,count,boss = cluster(hero, units, rad, point and hb.ab_range(hero,oo,900) or 0, delay)
-			if x and (count >= 2 or boss) then
-				if point then return hb.cast_pos(oo, x, y, ctx) end
-				return hb.cast_nt(oo, ctx)
-			end
+	if can_odds then
+		if point then
+			local x,y,hits,solo_boss=cluster(hero,units,radius,hb.ab_range(hero,oo,900),delay)
+			if x and (hits>=2 or solo_boss) then return hb.cast_pos(oo,x,y,ctx) end
+		elseif count>=2 or boss then
+			ctx.aim_log=" odds_targets="..count..(barrier_cost and " shield" or "")
+			return hb.cast_nt(oo,ctx)
 		end
 	end
 

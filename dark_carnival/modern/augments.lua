@@ -365,6 +365,14 @@ end
 
 -- Grid information can lag behind the source of item sockets. Only infer
 -- an empty socket when its item has a known socket count and no affix handle.
+-- A quest item can inherit the old slot's Panorama cell. It must not be a
+-- destination even for an initial probe with no manager snapshot yet.
+function M.socket_host(name)
+    return name~=nil and name~="" and name~="item_moon_shard" and name~="item_ultimate_scepter_roshan"
+        and name~="item_dark_carnival_fragile_egg" and name~="item_dark_carnival_souvenir_activator"
+        and (not M.is_equipment or M.is_equipment(name))
+end
+
 function M.charge_grid(hero,counts,by_item,ids,panorama)
     local view={cells={}}
     if not hero then return view end
@@ -376,7 +384,7 @@ function M.charge_grid(hero,counts,by_item,ids,panorama)
         local item=NPC.GetItemByIndex(hero,slot)
         local idx=item and Entity.GetIndex(item)
         local n=idx and counts and counts[idx]
-        if idx and ((n and n>0) or (not n and shown[slot])) then
+        if idx and M.socket_host(Ability.GetName(item)) and ((n and n>0) or (not n and shown[slot])) then
             local visible={}
             for _,socket in ipairs(shown[slot] or {}) do
                 if socket.index then visible[socket.index]=socket end
@@ -407,12 +415,12 @@ function M.free_sockets(hero,view,counts,by_item,ids,item_data)
     -- Zero sockets and a missing snapshot have different meanings.
     for slot=0,5 do
         local it=NPC.GetItemByIndex(hero,slot)
-        if it and not (counts and counts[Entity.GetIndex(it)]~=nil) then known=false;break end
+        if it and M.socket_host(Ability.GetName(it)) and not (counts and counts[Entity.GetIndex(it)]~=nil) then known=false;break end
     end
     for _,cell in ipairs(view.cells or {}) do
         local slot=cell.slot
         local it=slot and slot>=0 and slot<=5 and NPC.GetItemByIndex(hero,slot)
-        if it and Ability.GetName(it)~="item_moon_shard" then
+        if it and M.socket_host(Ability.GetName(it)) then
             local valid=active_host(Ability.GetName(it),it,item_data)
             if sabre_space(Ability.GetName(it),cell,by_item and by_item[Entity.GetIndex(it)])>0 then sabre=1 end
             for _,sock in ipairs(cell.sockets or {}) do
@@ -450,8 +458,7 @@ function M.score_socket(cell, sock, item_name, aug, aug_kind, cell_affixes, keep
 		return -50000
 	end
 
-	-- Consumable Moon Shard should almost never receive permanent augments
-	if item_name == "item_moon_shard" then
+	if not M.socket_host(item_name) then
 		return -9000 + (equipped and 0 or -1000)
 	end
 
@@ -602,7 +609,7 @@ function M.best_socket(view, aug, raw_name, hero, ctx)
 		local cell_affs = iidx and by_item[iidx] or nil
 		local real_n_sk = iidx and sock_counts[iidx] or nil
 		local reserve=sabre_space(iname,cell,cell_affs)
-		local compatible=iname and iname~="item_moon_shard"
+		local compatible=M.socket_host(iname)
 			and (reserve~=1 or aug_kind=="extra_charge")
 			and (not needs_active or active_host(iname,item,ctx.item_data) or (aug_kind=="extra_charge" and reserve>0))
 			and (not amplifier or (real_n_sk or #cell.sockets)>1)
@@ -701,7 +708,7 @@ function M.board_summary(hero, view, ctx)
 		if (cell.slot or 9) <= 5 then
 			local item = NPC.GetItemByIndex(hero, cell.slot)
 			local iname = item and Ability.GetName(item) or nil
-			if item and iname and iname ~= "item_moon_shard" then
+			if item and M.socket_host(iname) then
 				local iidx = Entity.GetIndex(item)
 				local cell_affs = by_item[iidx]
 				local keep = keep_fn and keep_fn(iname, prof, v, nil) or 1000

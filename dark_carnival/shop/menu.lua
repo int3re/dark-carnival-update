@@ -29,7 +29,7 @@ local TEXT = {
 		auto_reroll = "Auto-Reroll",
 		auto_reroll_tip = "Rerolls the shop when spare gold allows and offers are weak.",
 		auto_pin = "Auto-Pin",
-		auto_pin_tip = "Secures the parent card after a component purchase. Skips new partial builds when all three pins are occupied.",
+		auto_pin_tip = "Saves cards needed for your build. When you reopen the shop, it only adds pins for unfinished items and key components. It never spends gold or removes pins during review.",
 		pinned_badge = "PINNED",
 		save_for = "Save for", life = "Life", advice = "Build Helper", nothing = "Nothing here beats what you have",
 		why_copy = "copy: unique effect won't stack", why_cant = "can't afford", why_have_shard = "shard already owned",
@@ -68,7 +68,7 @@ local TEXT = {
 		auto_reroll = "Обновлять ассортимент",
 		auto_reroll_tip = "Обновляет лавку при хорошем запасе золота и слабых слотах.",
 		auto_pin = "Закреплять предметы",
-		auto_pin_tip = "Закрепляет карточку после покупки детали. Если три места заняты, откладывает новые сборки по частям.",
+		auto_pin_tip = "Закрепляет нужные карточки сборки. При повторном открытии лавки только добавляет закрепы начатых предметов и важных компонентов. Золото не тратит, закрепы не снимает.",
 		pinned_badge = "ЗАКРЕП",
 		save_for = "Копить на", life = "Жизнь", advice = "Помощник сборки", nothing = "Ничего лучше ваших предметов",
 		why_copy = "копия: эффект не складывается", why_cant = "не хватает", why_have_shard = "шард уже есть",
@@ -225,8 +225,15 @@ do
 		or "Keep your pin across rerolls. Meta modes can buy other build items first. Other modes save for the pinned item.")
 	ui.auto_reroll = ab_menu:Find("Auto-Reroll Shop") or ab_menu:Switch("Auto-Reroll Shop", true, "\u{f021}")
 	ui.auto_reroll:ForceLocalization(S.auto_reroll)
-	ui.auto_reroll:ToolTip(S.auto_reroll_tip..(ru and " Ограничение бесплатными заменами находится во вкладке «Абузы»." or " For free rolls only, see Tricks."))
-	PAGES.link(ab_menu,"Go to free rolls","\u{f0d0}",ru and "Абузы · бесплатные замены" or "Tricks · free rolls",PAGES.group(PAGES.tricks,"Shop tricks"))
+	ui.auto_reroll:ToolTip(S.auto_reroll_tip..(ru and " Откройте шестерёнку, чтобы задать способ, приоритет и бюджет." or " Open the gear to set payment, priority and budget."))
+	local previous_roll_link=ab_menu:Find("Go to free rolls")
+	if previous_roll_link then previous_roll_link:Visible(false) end
+	ui.cleanse=ab_menu:Find("Cleanse cursed augments") or ab_menu:Switch("Cleanse cursed augments",true,"\u{f0d0}")
+	ui.cleanse:ForceLocalization(ru and "Снимать проклятия примочек" or "Cleanse cursed augments")
+	ui.cleanse:ToolTip(ru and "Покупает очиститель для подтверждённой жуткой примочки в основных слотах. Перед применением перепроверяет предмет и гнездо." or "Buy a cleanser for a confirmed curse in equipped gear. Recheck the item and socket before use.")
+	ui.final_hearts=life_gear:Find("Spend spare gold on final lives") or life_gear:Switch("Spend spare gold on final lives",true)
+	ui.final_hearts:ForceLocalization(ru and "Остаток на жизни перед финалом" or "Buy extra lives with final surplus")
+	ui.final_hearts:ToolTip(ru and "Если закупка и поиск завершены, докупает доступные жизни сверх цели перед боссом. Требуется включённая покупка жизней." or "After purchases and searches, use spare gold to fill remaining hearts above the boss target. Requires life purchases.")
 	ui.ach_buy = ab_menu:Find("Achievement Purchases") or ab_menu:Switch("Achievement Purchases", false, "\u{f091}")
 	ui.ach_buy:ForceLocalization(language_code == "ru" and "Покупки для достижений" or "Achievement purchases")
 	ui.ach_buy:ToolTip(language_code == "ru" and "Приоритет только для недостающих реликвий. На Snapfire и Venomancer для MoM нужны Phase Boots и два основных предмета без Armlet. Для платных сувениров также включите «Собирать сувениры». Если выключено, лавка выбирает вещи по сборке. Прогресс достижений сохраняется."
@@ -238,8 +245,8 @@ do
 	ui.protect:SetCallback(function() if not ui.protect:Get() then routines.unlock_parts(true) end end)
 	ui.sell_weak = ab_menu:Find("Sell a Weak Item for a Strong One") or ab_menu:Switch("Sell a Weak Item for a Strong One", true, "\u{f155}")
 	ui.sell_weak:ForceLocalization(language_code == "ru" and "Продавать слабые предметы" or "Sell a Weak Item for a Strong One")
-	ui.sell_weak:ToolTip(language_code == "ru" and "При заполненных слотах освобождает место для более сильной покупки."
-		or "Make room for a stronger purchase when the inventory is full.")
+	ui.sell_weak:ToolTip(language_code == "ru" and "Освобождает место для более сильной покупки. После покупки готовой вещи продаёт лишние базовые части без примочек, если они не нужны в других рецептах или закрепах."
+		or "Make room for a stronger purchase. After a direct purchase sell unused, unsocketed raw parts only if no other recipe or pin needs them.")
 	routines.build = ui
 end
 

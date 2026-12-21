@@ -23,16 +23,7 @@ local function projected(u,delay)
 	return u.x+(u.vx or 0)*delay,u.y+(u.vy or 0)*delay
 end
 local function tree(x,y,z,r)
-	local p=Vector(x,y,z)
-	if TempTrees and TempTrees.InRadius then
-		local ok,list=pcall(TempTrees.InRadius,p,r)
-		if ok and type(list)=="table" and next(list) then return true end
-	end
-	if Trees and Trees.InRadius then
-		local ok,list=pcall(Trees.InRadius,p,r,true)
-		return ok and type(list)=="table" and next(list)~=nil
-	end
-	return false
+	return #scope.use("assets.dc_nav").nearby_trees(Vector(x,y,z),r)>0
 end
 
 -- Keep only this cast's intended casualties. Re-evaluate misses, new arrivals and

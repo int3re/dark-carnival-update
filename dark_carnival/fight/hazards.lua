@@ -52,7 +52,9 @@ local KV_ABILITIES = {
 	["dark_carnival_lich_automaton_icicle"] = {t=3, sh="capsule", dt="magic", cp=0.8, w=100, d=2500, spd=1200, dmax=1350},
 	["dark_carnival_lich_automaton_icicle_bomb"] = {t=3, sh="capsule", dt="magic", cp=0.75, w=100, d=2500, spd=1200, dmax=1350},
 	["dark_carnival_lich_automaton_impending_gaze"] = {t=2, sh="buff", dt="none", cc=true, cp=0.3, dly=4, dur=2},
-	["dark_carnival_lich_automaton_lich_frost_shield"] = {t=2, sh="zone", dt="magic", pbaoe=true, r=400, dmax=275},
+	-- Unit-targeted buff. Only the shield carrier pulses (often a spire).
+	-- Layer E follows the actual modifier on the boss, spire or another NPC.
+	["dark_carnival_lich_automaton_lich_frost_shield"] = {t=2, sh="buff", dt="magic", cp=0.2, r=400, dmax=275},
 	["dark_carnival_lich_automaton_lich_ice_spire"] = {t=2, sh="circle", dt="none", cp=0.3, r=550, d=600},
 	["dark_carnival_life_stealer_automaton_infest"] = {t=3, sh="circle", dt="magic", pbaoe=true, bkb=true, cc=true, cp=0.2, r=450, dmax=750},
 	["dark_carnival_life_stealer_automaton_infest_ally"] = {t=2, sh="circle", dt="magic", pbaoe=true, cp=0.2, r=450, dmax=685},
@@ -514,7 +516,7 @@ local PARTICLE_RULES = {
 	-- Note: submerge_frog_puddle.vpcf is a 0-damage, 0-slow decorative burrow trail (804 spawns/round) — NEVER treat as a hazard!
 	-- Note: whoopie_blast fart cloud has 0 DPS (slow only); actual damage is the Layer A linear projectile.
 	{pat = "giga_clown_earth_shock",                       sh = "circle",    t = TIER_LETHAL, dt = "phys",  bkb = true, cc = true, r = 225, dly = 0.0, ttl = 1.3, dmax = 1750, ability = "giga_clown_earth_shock"},
-	{pat = "elite_meteoric_target",                        sh = "circle",    t = TIER_LETHAL, dt = "magic", cc = true, r = 275, dly = 2.20, exact_tti = true, ttl = 2.8, dmax = 1400, cp_rad = 1},
+	{pat = "elite_meteoric_target",                        sh = "circle",    t = TIER_LETHAL, dt = "magic", cc = true, r = 275, dly = 2.20, exact_tti = true, ttl = 3.15, dmax = 1400, cp_rad = 1},
 	{pat = "elite_wavefront",                              sh = "donut",     t = TIER_HEAVY,  dt = "magic", cc = true, r = 1100, spd = 700, band = 210, ttl = 2.0, dmax = 1100},
 	{pat = "ancient_apparition_ice_blast_explode_dc",      sh = "circle",    t = TIER_HEAVY,  dt = "magic", r = 320, dly = 0.0, ttl = 0.9, dmax = 900},
 	{pat = "clinkz_tar_bomb_thinker",                      sh = "zone",      t = TIER_CHIP,   dt = "magic", r = 330, ttl = 1.8, dmax = 220, enemy_only = true, ally_hero = "clinkz"},
@@ -564,6 +566,12 @@ local PARTICLE_RULES = {
 -- d is only a fallback when neither event nor poll supplied a distance.
 -- For Gush, Cleave Wave, Waveform and Icicle use the cast range as an estimate.
 local RAVAGE="dark_carnival_tidehunter_automaton_ravage"
+-- The first warning is an estimated impact. Keep the early ETA for starting
+-- the dodge, but don't treat a point just beyond the painted edge as clear.
+H.METEOR_PAD=72
+function H.is_meteor(h)
+	return h and (h.label=="elite_meteoric_target" or h.label=="elite_meteoric") and h.x~=nil and h.y~=nil
+end
 local GUSH="dark_carnival_tidehunter_automaton_gush"
 local LINEAR_RULES = {
 	{pat="tidehunter_arm_of_the_deep", radial_ray=true, t=TIER_LETHAL, dt="magic", cc=true, w=150, dmax=500, d=20000, ability=RAVAGE},
@@ -890,6 +898,17 @@ local function rebuild_dense(t)
 			elseif hz.layer=="cast" and hz.sh=="circle" and t>=hz.t0 then
 				-- Keep the expanding ring only as fallback for missing projectile events.
 				hz.sh,hz.r,hz.t_hit="donut",20000,0
+			end
+		end
+		-- Facing is only a fallback for the point-target bomb. CP5 or the
+		-- matched ground marker supersedes the whole 2500-unit cast lane,
+		-- even when the ability phase is still reported on the next scan.
+		if hz.layer=="cast" and hz.ice_aim and hz.ability_name=="dark_carnival_lich_automaton_icicle_bomb" then
+			for _,mark in pairs(active) do
+				if mark.icicle_warning and mark.x and mark.y and mark.t_exp>t and mark.t0>=hz.t0-1 then
+					hz.t_exp=t
+					break
+				end
 			end
 		end
 		if hz.t_exp and t >= hz.t_exp then
@@ -1257,6 +1276,14 @@ local function register_linear(id, data, p, start, t, vx, vy, spd, traveled, nam
 	local dist = math.max(0,range-traveled)
 	local launch = t-traveled/spd
 	if previous then launch = math.min(previous.launch, launch) end
+	-- The channel is untargeted. During a wave the measured balls replace
+	-- facing, which may already be turning towards the next wave (>=1 s).
+	if rule and rule.pat=="chain_frost" and source=="npc_dota_lich_automaton" and t-launch<0.62 then
+		local idx=Entity.GetIndex(data.source)
+		local aim=active["cast:"..idx]
+		if aim and aim.chain_frost then active[aim.id]=nil end
+		cast_seen["lich_wave:"..idx]=launch
+	end
 	-- A 2500-unit direct icicle remains independent of a nearby bomb.
 	if rule and (rule.pat=="lich_icicle" or rule.pat=="icicle_bomb")
 		and H.confirm_ice(start,ux,uy,spd,length,launch,t,rule.pat=="icicle_bomb") then
@@ -1311,9 +1338,9 @@ local function register_linear(id, data, p, start, t, vx, vy, spd, traveled, nam
 	active[id] = {
 		id=id, layer="lin", sh="capsule", handle=data.handle, wheel=rule and rule.wheel,
 		unknown_range=rule and rule.wheel and not length,
-		whoopie=whoopie, ranged_shot=rule==RANGED_RULE, barrage=rule and rule.barrage==true, radial_ray=rule and rule.radial_ray,
+		whoopie=whoopie, ranged_shot=rule==RANGED_RULE, barrage=rule and rule.barrage==true, radial_ray=rule and rule.radial_ray, ravage=rule and rule.ability==RAVAGE,
 		frog_fan=rule and rule.ability=="dark_carnival_frogmen_tendrils_of_the_deep",
-		ice_aim=rule and rule.pat=="lich_icicle",chain_frost=rule and rule.pat=="chain_frost",volley=rule and rule.volley, gush=rule and rule.ability==GUSH, guarded=rule and (rule.nyx or rule.ability==GUSH or rule.ability=="dark_carnival_sven_automaton_cleave_wave" or rule==RANGED_RULE or rule.volley or rule.whoopie or rule.pat=="hex_shockwave" or rule.ability=="dark_carnival_frogmen_tendrils_of_the_deep" or rule.pat=="mini_rosh_fire" or rule.pat=="chain_frost" or rule.pat=="icicle_bomb" or rule.pat=="lich_icicle"),
+		ice_shot=rule and (rule.pat=="icicle_bomb" or rule.pat=="lich_icicle"),ice_aim=rule and rule.pat=="lich_icicle",chain_frost=rule and rule.pat=="chain_frost",volley=rule and rule.volley, gush=rule and rule.ability==GUSH, guarded=rule and (rule.nyx or rule.ability==RAVAGE or rule.ability==GUSH or rule.ability=="dark_carnival_sven_automaton_cleave_wave" or rule==RANGED_RULE or rule.volley or rule.whoopie or rule.pat=="hex_shockwave" or rule.ability=="dark_carnival_frogmen_tendrils_of_the_deep" or rule.pat=="mini_rosh_fire" or rule.pat=="chain_frost" or rule.pat=="icicle_bomb" or rule.pat=="lich_icicle"),
 		launch=launch, ox=start.x, oy=start.y, range=range, classified=rule~=nil, pending_wave=pending_wave,
 		t=(rule and rule.t) or TIER_HEAVY, dt=(rule and rule.dt) or "magic",
 		bkb=rule and rule.bkb==true or false, cc=rule and rule.cc==true or false,
@@ -2386,6 +2413,7 @@ end
 local function bind_meteor(mark,th)
 	mark.thinker_key=th.id
 	if th.t_hit and th.t_hit>0 then
+		mark.meteor_timer=th.t_hit
 		mark.t_hit=math.min(mark.t_hit,th.t_hit)
 		mark.t_exp=mark.t_hit+0.25
 		mark.exact_tti=th.exact_tti
@@ -2850,6 +2878,19 @@ function H.clown_ready(hero,npc,idx,p,me,t,casting)
 		guarded=true,precaution=true,t0=t,t_hit=t+0.54+cd,t_exp=t+0.19,exact_tti=false}
 end
 
+-- An anchor gives us a location, not a trajectory. Keep it out of active_list.
+H.wheel_marker="modifier_dark_carnival_cogliacci_wheel_of_wonder_thinker"
+H.wheel_anchors={}
+
+function H.note_anchor(npc,t)
+	local row=H.wheel_anchors[npc]
+	if not row or t<row.seen or t-row.seen>0.16 then
+		row={start=t}
+		H.wheel_anchors[npc]=row
+	end
+	row.seen=t
+end
+
 function H.on_modifier_create(npc, mod, updating)
 	if not (npc and mod) or shared.in_airlock then return end
 	if not updating then
@@ -2915,6 +2956,7 @@ function H.on_modifier_create(npc, mod, updating)
 	end
 	if un~="npc_dota_thinker" then return end
 	if not (ok_m and type(mn) == "string" and mn ~= "") then return end
+	if mn==H.wheel_marker then H.note_anchor(npc,gt_now()); return end
 	local rule = thinker_rule(mod,mn)
 	if not rule or (rule.pat=="shrapnel" and H.allied_shrapnel_thinker(npc)) then return end
 	-- Reject allied hero / augment thinkers (ally Sun Strike, Shrapnel, Freezing Field, Nether Blast, Calling, Torrent)!
@@ -3080,6 +3122,10 @@ end
 
 function H.on_modifier_destroy(npc, mod)
 	if not (npc and mod) then return end
+	if H.wheel_anchors[npc] then
+		local ok,name=pcall(Modifier.GetName,mod)
+		if ok and name==H.wheel_marker then H.wheel_anchors[npc]=nil; return end
+	end
 	if next(H.infest.zones) then H.infest.dirty() end
 	local valid,index=pcall(Entity.GetIndex,npc)
 	if valid and index then
@@ -3388,7 +3434,9 @@ local function register_cast_hazard(npc, idx, np, anm, kv, in_ch, t)
 		return true
 	end
 	if anm=="dark_carnival_lich_automaton_impending_gaze" then
-		if not H.gaze_at or t<H.gaze_at-4.4 or t>H.gaze_at+2.1 then H.gaze_at=t+4.3 end
+		if not H.gaze_at or t<H.gaze_at-4.4 or t>H.gaze_at+2.1 then
+			H.gaze_at,H.gaze_source=t+(kv and kv.cp or 0.3)+(kv and kv.dly or 4),npc
+		end
 		return false
 	end
 	if anm==MORPH.."crystal_maiden_freezing_field" then return H.morph_field(npc,idx,np,t) end
@@ -3548,6 +3596,7 @@ local function register_cast_hazard(npc, idx, np, anm, kv, in_ch, t)
 		-- over at release with the full KV range.
 		local bomb=anm=="dark_carnival_lich_automaton_icicle_bomb"
 		local chain=anm=="dark_carnival_lich_automaton_chain_frost_linear"
+		if chain and t-(cast_seen["lich_wave:"..idx] or -99)<0.62 then return true end
 		local direct=anm=="dark_carnival_lich_automaton_icicle"
 		if direct and t-(cast_seen["lich_shot:"..idx] or -99)<0.25 then return false end
 		local ice=chain or bomb or direct
@@ -3584,6 +3633,7 @@ local function register_cast_hazard(npc, idx, np, anm, kv, in_ch, t)
 		local wave_t0 = (prev and prev.cast_start == t0) and prev.t0 or (t0 + wave_delay)
 		active[id] = {
 			id = id, layer = "cast", sh = tide and t<wave_t0 and "circle" or "donut", cast_start = t0,
+			ravage=tide,
 			t = kv.t, dt = kv.dt or "magic",
 			bkb = kv.bkb == true, cc = kv.cc == true,
 			dmax = kv.dmax or 1000,
@@ -4231,6 +4281,15 @@ local function scan_casts_and_units(hero, t)
 				local ok_mn, mn = pcall(Modifier.GetName, m)
 				if ok_mn and type(mn) == "string" then
 					local lmn = mn:lower()
+					-- Also catch a delayed warning if the short cast began out of view.
+					if lmn:find("impending_gaze",1,true) and not lmn:find("cooldown",1,true) and not lmn:find("pull",1,true) then
+						local ok,caster=pcall(Modifier.GetCaster,m)
+						local timed,expiry=pcall(Modifier.GetDieTime,m)
+						if ok and safe_uname(caster)=="npc_dota_lich_automaton" and timed and type(expiry)=="number"
+							and expiry>t and expiry<=t+4.1 and (not H.gaze_at or t>H.gaze_at+2.1 or math.abs(expiry-H.gaze_at)<0.42) then
+							H.gaze_at,H.gaze_source=expiry,caster
+						end
+					end
 					local siphon = lmn:find("spirit_siphon",1,true) and not lmn:find("cooldown",1,true)
 					if not siphon and Modifier.GetAbility and not lmn:find("cooldown",1,true)
 						and (lmn:find("siphon",1,true) or lmn:find("death_prophet",1,true)) then
@@ -4409,6 +4468,7 @@ local function scan_spotlight_thinkers(hero, t)
 	for i = 1, #all_npcs do
 		local npc = all_npcs[i]
 		if npc and Entity.IsEntity(npc) and not Entity.IsDormant(npc) and safe_uname(npc) == "npc_dota_thinker" then
+			if NPC.HasModifier and NPC.HasModifier(npc,H.wheel_marker) then H.note_anchor(npc,t) end
 			local is_sp = NPC.HasModifier and NPC.HasModifier(npc, "modifier_dark_carnival_cogliacci_spotlight_thinker")
 			if not is_sp and NPC.GetModifiers then
 				local ok_ms, mods = pcall(NPC.GetModifiers, npc)
@@ -4485,15 +4545,28 @@ function H.tick(hero)
 	end
 	if ok_hu and type(hu) == "number" and hu > 8 then hero_hull = hu end
 	local ok_hp, hp = pcall(Entity.GetAbsOrigin, hero)
-	if ok_hp and hp then hero_x, hero_y, hero_z = hp.x, hp.y, hp.z or 0 end
+	if ok_hp and hp then
+		hero_x, hero_y, hero_z = hp.x, hp.y, hp.z or 0
+		-- A cyclone changes the camera target's height, not the floor under bouncing balls.
+		if in_cogliacci() and World and World.GetGroundZ then
+			local ok,z=pcall(World.GetGroundZ,hp.x,hp.y)
+			if ok and type(z)=="number" and hero_z-z>64 then hero_z=z end
+		end
+	end
 
 	local t = gt_now()
 	refresh_ally_heroes(t)
 
+	for npc,row in pairs(H.wheel_anchors) do
+		if shared.in_airlock or t<row.seen or t-row.seen>0.16 or not Entity.IsEntity(npc)
+			or Entity.IsDormant(npc) or not NPC.HasModifier(npc,H.wheel_marker) then
+			H.wheel_anchors[npc]=nil
+		end
+	end
 	if shared.in_airlock then
 		H.light_retry,H.light_damage,H.light_note=nil,nil,nil
 		H.clear_hit_history()
-		H.chain_hold,H.gaze_at=nil,nil
+		H.chain_hold,H.gaze_at,H.gaze_source=nil,nil,nil
 		H.last_ravage,H.hw_launched=nil,nil
 		if next(H.infest.zones) then H.infest.reset() end
 		if next(H.fire_tracks) then H.fire_tracks={} end
@@ -4612,6 +4685,32 @@ function H.is_active(h) return h and h.id and active[h.id]==h end
 -- shots, and control prevents a new channel from being useful.
 -- Hold long or slowing casts during the tell even if the hero is outside
 -- the point-blank guard. A projectile that has already gone by is harmless.
+-- Only delay a new channel. Cancelling one still requires a real threat.
+function H.wheel_unresolved(hero,t)
+	if shared.in_airlock or not hero or not next(H.wheel_anchors) or not in_cogliacci() then return false end
+	local p=Entity.GetAbsOrigin(hero)
+	for npc,row in pairs(H.wheel_anchors) do
+		if t>=row.seen and t-row.seen<=0.16 and t-row.start<0.7
+			and Entity.IsEntity(npc) and not Entity.IsDormant(npc) then
+			local a=Entity.GetAbsOrigin(npc)
+			if a and (a.x-p.x)^2+(a.y-p.y)^2<700^2 then
+				local resolved=false
+				for _,h in ipairs(active_list) do
+					if h.wheel and h.sh=="capsule" and h.x and h.y and h.ux and h.uy and h.spd
+						and (not h.t_exp or t<h.t_exp) then
+						local fx=h.wheel_fx or h
+						local x,y=fx.x,fx.y -- CP4 is a shared arena anchor
+						if (x and y and (x-a.x)^2+(y-a.y)^2<=72^2)
+							or (h.x-a.x)^2+(h.y-a.y)^2<=72^2 then resolved=true; break end
+					end
+				end
+				if not resolved then return true end
+			end
+		end
+	end
+	return false
+end
+
 function H.finale_channel_unsafe(hero,t)
 	if shared.in_airlock or not hero then return false end
 	local p=Entity.GetAbsOrigin(hero)
@@ -4637,6 +4736,15 @@ function H.finale_channel_unsafe(hero,t)
 	return false
 end
 
+function H.lich_pull(t)
+	local left=H.gaze_at and H.gaze_at-t
+	local src=H.gaze_source
+	if left and left>=-0.12 and left<=0.72 and src and not shared.in_airlock
+		and Entity.IsEntity(src) and Entity.IsAlive(src) and not Entity.IsDormant(src) then
+		return Entity.GetAbsOrigin(src),math.max(0,left)
+	end
+end
+
 function H.lich_channel_unsafe(hero,t)
 	if shared.in_airlock or not hero then return false end
 	if H.chain_hold and t>=H.chain_hold and t-H.chain_hold<1.38 then return true end
@@ -4654,6 +4762,7 @@ end
 function H.safe_zones() return safe_zones end
 
 function H.reset()
+	H.wheel_anchors={}
 	shared.socket_wheel_at=nil
 	H.pending_light=nil
 	H.ice_index,H.ice_rows={},{}
@@ -4661,7 +4770,7 @@ function H.reset()
 	H.carriers={}
 	H.fire_tracks={}
 	H.light_retry,H.light_damage,H.light_note=nil,nil,nil
-	H.chain_hold,H.gaze_at=nil,nil
+	H.chain_hold,H.gaze_at,H.gaze_source=nil,nil,nil
 	H.last_ravage,H.hw_launched=nil,nil
 	H.infest.reset()
 	recent_area,H.last_hammer,H.hammer_marker,H.last_shrapnel=nil,nil,nil,nil
@@ -5262,7 +5371,7 @@ end
 -- or the ground decal must never spend a cyclone. Skip contacts already
 -- in progress so they cannot conceal an incoming second row. Velocities
 -- are in units per second; optional delay/run bound a planned sidestep.
-function H.wheel_impact(x,y,t,hull,vx,vy,horizon,delay,run)
+function H.wheel_impact(x,y,t,hull,vx,vy,horizon,delay,run,overlap)
 	local earliest,blade
 	horizon=horizon or H.WHEEL_LOOK
 	hull=hull or 24
@@ -5278,6 +5387,7 @@ function H.wheel_impact(x,y,t,hull,vx,vy,horizon,delay,run)
 			if life>0 then
 				local rx,ry=x-h.x-h.vx*age,y-h.y-h.vy*age
 				local r=(h.w or 70)+hull
+				if overlap and rx*rx+ry*ry<=r*r then return 0,h end
 				if rx*rx+ry*ry>r*r then
 					local hit
 					if delay<=0 and run>=life then
@@ -5432,7 +5542,7 @@ end
 -- exposure time, but does not count as a fresh collision.
 local function area_contact(h,x,y,dx,dy,t,turn,walk,hull,lag)
 	local rx,ry = x-h.x,y-h.y
-	local meteor=h.label=="elite_meteoric_target" or h.label=="elite_meteoric"
+	local meteor=H.is_meteor(h)
 	local radius = (h.r or 200)+hull+(h.wheel and H.WHEEL_PAD or 0)+(meteor and 26 or 0)
 	local a,b,c = dx*dx+dy*dy,rx*dx+ry*dy,rx*rx+ry*ry-radius*radius
 	local enter,leave = 0,1

@@ -47,23 +47,25 @@ function F.step(t, money, key)
 	local pending = f.pending
 	if pending then
 		-- The change event is global and the item may have changed slots.
-		-- Confirm this exact affix on this exact item before moving on.
+		-- Track the specific scroll, including a manual move to another item.
 		local value=ids[pending.item] and ids[pending.item][pending.socket]
-		if value == pending.id or (not value and (pending.receipt==pending.id or B.scroll_host(pending))) then
-			if not value then B.hold_socket(pending,t) end
+		local result=B.socket_result(pending,value,slotted)
+		if result=="lost" or result=="recycled" then
+			B.retire_socket(pending,result)
+			f.pending=nil
+			return wake(t)
+		elseif result then
+			if result=="landed" and not value then B.hold_socket(pending,t) end
 			B.slotted_affixes = B.slotted_affixes or {}
 			B.slotted_affixes[pending.id] = true
 			f.placed[pending.id] = true
-			B.trace_socket("final-confirm",pending.id,pending.slot)
+			B.trace_socket(result=="landed" and "final-confirm" or "final-redirect",pending.id,pending.slot)
 			retry.stalls=0
 			retry.failed[pending.id]=nil
-			retry.slots[pending.slot]=nil
+			if result=="landed" then retry.slots[pending.slot]=nil end
 			if retry.unplaced==pending.id then retry.unplaced=nil end
 			f.pending = nil
 			Log.Write("[Build] Финал — подтверждена вставка #" .. pending.id)
-		elseif slotted[pending.id] then
-			-- A manual move or combine owns the destination now.
-			f.pending=nil
 		elseif not value and t-pending.at>=1.15 and B.socket_progress(pending) then
 			B.hold_socket(pending,t)
 			B.bad_affixes=B.bad_affixes or {}

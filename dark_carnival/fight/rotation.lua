@@ -221,7 +221,8 @@ function fight.meteor_cast(item,ctx,range)
 	if ctx.tag=="dc_selfplay" then
 		local haz=scope.use("assets.dc_hazard")
 		local q=haz.query(hx,hy,t)
-		if q.outside_safe or (q.danger>0 and q.min_tti<=channel+0.25) or haz.finale_channel_unsafe(hero,t) then return false end
+		if q.outside_safe or (q.danger>0 and q.min_tti<=channel+0.25) or haz.finale_channel_unsafe(hero,t)
+			or haz.wheel_unresolved(hero,t) then return false end
 	end
 	if not cast_point(item,x,y,ctx) then return false end
 	fight.meteor={hero=hero,at=t,until_t=t+channel+0.55}
@@ -422,6 +423,7 @@ function fight.use_item(item, ctx)
 	if not spec or NPC.HasState(hero, MUTED) or not Ability.IsCastable(item, fight.order_mana(hero,ctx)) then return false end
 	local active, beh = item_is_active(item)
 	if not active or (ctx.dodge_only and not safe_moving_item(item,name,spec,beh)) then return false end
+	if name=="item_blade_mail" and fight.save_axe_call(hero,item,ctx) then return false end
 	if name=="item_satanic" and not fight.can_drain(hero,ctx.units) then return false end
 	if (name=="item_mask_of_madness" or name=="item_dc_mask_of_madness") and not can_berserk(hero,ctx) then return false end
 	local idx = Entity.GetIndex(item)

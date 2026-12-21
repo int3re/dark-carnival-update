@@ -507,6 +507,62 @@ function plates.wave_search(hero,pos,exit)
 	return true
 end
 
+-- Wave boxes are a short-lived positioning hint only. CP0 is the ground
+-- anchor of summoning_box_target, CP1 is the rope above it. Never add a
+-- particle to fight.enemies or the spell/taunt counts.
+function ext.axe_wave_box(hero,pos,units,t)
+	local boxes=run.axe_boxes
+	if not boxes then return false end
+	local best,d
+	for index,b in pairs(boxes) do
+		if b.room~=run.encounter or b.stage~=run.stage_start_at or t<b.at or t>=b.expires then
+			boxes[index]=nil
+		elseif b.x then
+			local gap=fight.dist(pos.x,pos.y,b.x,b.y)
+			if gap<=560 and (not best or gap<d) then best,d=b,gap end
+		end
+	end
+	if not next(boxes) then run.axe_boxes=nil end
+	if not best or not run.on or not run._is_axe or not ui.fight:Get() or not wants("Survive")
+		or wants("DefeatBoss") or run.in_airlock or run.minigame or run.dialog or run.team_goal
+		or run.guard_zone or run.survive_boss or run.interaction or fight.brawl or spot.active
+		or (run.swing and t<(run.swing.release or 0)) or t<(shared.kiting_until or 0)
+		or shared.dc_spotlight_active or shared.dc_dodger_pending or t<(shared.dodge_until or 0)
+		or t<(run.manual_until or 0) or t<(run.external_until or 0) or t<(run.hazard_hold or 0)
+		or t<(run.next_order or 0) or fight.busy(hero) or NPC.IsStunned(hero)
+		or hp_frac(hero)<0.65 or (run.pressure and t<(run.pressure.until_t or 0))
+		or spot.point_hazard(pos.x,pos.y,t)>=0.25 then return false end
+	-- Release immediately to regular combat on actual contact. Don't
+	-- abandon a captain, an objective or an approaching attacker.
+	for _,u in ipairs(units) do
+		if u.prio_destroy or u.big or u.elite or u.hero or u.caster_boss
+			or fight.dist(pos.x,pos.y,u.x,u.y)<=math.max(440,(u.reach or 0)+120)
+			or fight.dist(best.x,best.y,u.x,u.y)<=300 then return false end
+	end
+	if spot.point_hazard(best.x,best.y,t)>=0.25 then return false end
+	if d>245 then
+		local k=(d-205)/d
+		local x,y=pos.x+(best.x-pos.x)*k,pos.y+(best.y-pos.y)*k
+		if not walkable(x,y,pos.z,pos.x,pos.y,t) then return false end
+		for i=1,4 do
+			if spot.point_hazard(pos.x+(x-pos.x)*i/4,pos.y+(y-pos.y)*i/4,t)>=0.25 then return false end
+		end
+		set_task("approach","axe wave")
+		move_to(Vector(x,y,pos.z),false)
+	else
+		set_task("hold","axe wave")
+		if NPC.IsRunning(hero) and not best.stopped then
+			best.stopped=order(ORDER.DOTA_UNIT_ORDER_HOLD_POSITION)~=false
+			if best.stopped then run.last_move=nil end
+		end
+	end
+	if not best.logged then
+		best.logged=true
+		log("axe wave box",math.floor(best.x),math.floor(best.y),"gap",math.floor(d))
+	end
+	return true
+end
+
 local function stage_step(hero)
 	local pos = Entity.GetAbsOrigin(hero)
 	if not run.safe then run.safe = pos end
@@ -1417,6 +1473,13 @@ local function stage_step(hero)
                 if combat_step(hero,units,waypoint(pos,run.team_goal),2.15,nil,run.team_goal) then return true end
             end
         end
+		if run.axe_boxes and free_wave and not (push_goal or retreat_hint or is_boss_stage or open
+			or is_brawl or carrying_crystal(hero)) then
+			local left=hold_left or phase_left()
+			-- The first spawn can precede the round timer.
+			if ((left and left>8) or (not left and run.stage_start_at and now()-run.stage_start_at<4))
+				and ext.axe_wave_box(hero,pos,raw_units,now()) then return true end
+		end
 		if #units > 0 and (has_reach or not is_boss_stage) then
 			run.combat_since = run.combat_since or now()
 			-- A stale arrow or a late objective update must not pull the tank
@@ -2543,15 +2606,20 @@ function spot.publish_boss(t)
 	shared.boss_active_name=nil
 end
 
+-- Keep emergency pause available, but never resume from a key typed in a UI.
+local function pause_allowed()
+	return run.on or not shared.input_captured()
+end
+
 -- Capture short presses even on frames without a bot update.
 function selfplay.OnFrame()
-	if ui.enable:Get() and in_mode() and ui.key:IsPressed() then run.pause_pressed=true end
+	if ui.enable:Get() and in_mode() and ui.key:IsPressed() and pause_allowed() then run.pause_pressed=true end
 end
 
 function ext.pause_toggle(t)
 	local pressed=ui.key:IsPressed() or run.pause_pressed
 	run.pause_pressed=nil
-	if not pressed or (run.pause_at and t>=run.pause_at and t-run.pause_at<0.18) then return false end
+	if not pressed or not pause_allowed() or (run.pause_at and t>=run.pause_at and t-run.pause_at<0.18) then return false end
 	run.pause_at=t
 	run.path,run.last_move,run.swing,run.breakout,run.walk_direct,run.recent_dispatch=nil,nil,nil,nil,nil,nil
 	use("assets.dc_grapple").cancel()
@@ -2698,6 +2766,15 @@ local function selfplay_on_update_body()
 	if shared.cyclone_until and shared.cyclone_until-t>0.16 then shared.cyclone_until=nil end
 	if shared.ally_cyclone_until and shared.ally_cyclone_until-t>0.72 then shared.ally_cyclone_until=nil end
 	if t<(shared.cyclone_until or 0) or t<(shared.ally_cyclone_until or 0) then return end
+	if Entity.IsAlive(hero) and ui.native_dodge:Get() and not run.in_airlock and not run.minigame
+		and not combo_held() and t>=(run.external_until or 0) and not GameRules.IsPaused()
+		and ((run._dodger and (run._dodger.lift or run._dodger.air)) or NPC.HasModifier(hero,"modifier_eul_cyclone")
+			or NPC.HasModifier(hero,"modifier_wind_waker_cyclone")) then
+		local dd=run._dodger or use("assets.dc_dodger")
+		run._dodger=dd
+		local lifted,why=dd.air_tick(hero,t)
+		if lifted then ext.cyclone_order(t,why); return end
+	end
 	if Entity.IsAlive(hero) and shared.box_self_save and shared.box_self_save(hero,t) then
 		ext.cyclone_order(t,"box_cyclone")
 		return
@@ -3089,14 +3166,8 @@ function selfplay.OnUpdate()
 			side.release_globe()
 		end
 	end
-	if not ok then
-		local key = tostring(err)
-		run.err_seen = run.err_seen or {}
-		if not run.err_seen[key] then
-			run.err_seen[key] = true
-			Log.Write("[DarkCarnival] Error in selfplay.OnUpdate: " .. key)
-	end
-	end
+	-- Globe controls must be released before the dispatcher handles a failure.
+	if not ok then error(err, 0) end
 end
 
 function ext.external_order(data)
@@ -3219,11 +3290,26 @@ function selfplay.OnUnitOrderAdded(data)
 	end
 end
 
+local function release_wave_box(data)
+	if not data or not run.axe_boxes[data.index] then return end
+	run.axe_boxes[data.index]=nil
+	if not next(run.axe_boxes) then run.axe_boxes=nil end
+end
+
 function selfplay.OnParticleCreate(data)
 	if not run._ui_en or not run._in_mode_v then return end
+	if run.axe_boxes then release_wave_box(data) end
 	if run._is_largo and fight.largo_on_particle then fight.largo_on_particle(data) end
 	local raw_nm = data and (data.fullName or data.name)
 	if not raw_nm or raw_nm == "" then return end
+	if run.on and run._is_axe and data.index and (raw_nm=="particles/gameplay/summoning_box_target.vpcf"
+		or raw_nm=="summoning_box_target" or raw_nm=="summoning_box_target.vpcf")
+		and not (run.in_airlock or run.minigame or run.survive_boss or fight.brawl)
+		and (run.encounter or ""):find("^combat_") and not run.encounter:find("cogliacci",1,true) then
+		local t=now()
+		run.axe_boxes=run.axe_boxes or {}
+		run.axe_boxes[data.index]={room=run.encounter,stage=run.stage_start_at,at=t,expires=t+2}
+	end
 	if run._ui_side_or_obj then
 		local enc = run.encounter or ""
 		if run.in_airlock or enc:find("^bonus_") or raw_nm:find("globe", 1, true) or raw_nm:find("Globe", 1, true) then
@@ -3236,8 +3322,15 @@ function selfplay.OnParticleCreate(data)
 	end
 end
 
+local function update_wave_box(data)
+	local b=data and run.axe_boxes[data.index]
+	local p=data and data.position
+	if b and data.controlPoint==0 and p and (p.x~=0 or p.y~=0) then b.x,b.y=p.x,p.y end
+end
+
 function selfplay.OnParticleUpdate(data)
 	if not run._ui_en or not run._in_mode_v then return end
+	if run.axe_boxes then update_wave_box(data) end
 	if next(side.hazards) or next(side.rewards) or next(side.pads)
 		or (side.globe and side.globe.fx_spots and next(side.globe.fx_spots)) then
 		side.on_particle_update(data)
@@ -3251,6 +3344,7 @@ selfplay.OnParticleUpdateFallback = selfplay.OnParticleUpdate
 
 function selfplay.OnParticleUpdateEntity(data)
 	if not run._ui_en or not run._in_mode_v then return end
+	if run.axe_boxes then update_wave_box(data) end
 	if next(side.rewards) or next(side.hazards)
 		or (side.globe and side.globe.fx_spots and next(side.globe.fx_spots)) then
 		side.on_particle_update_ent(data)
@@ -3278,6 +3372,7 @@ end
 
 function selfplay.OnParticleDestroy(data)
 	if not run._ui_en or not run._in_mode_v then return end
+	if run.axe_boxes then release_wave_box(data) end
 	if next(side.hazards) or next(side.rewards) or next(side.pads)
 		or (side.globe and side.globe.fx_spots and next(side.globe.fx_spots)) then
 		side.on_particle_destroy(data)
@@ -3349,7 +3444,7 @@ function selfplay.OnGameEnd()
 	run.gear_at,run.gear_last,run.cm_action_at,run.cm_exit_at,run.cm_exit_cast,run.cm_cycle=nil,nil,nil,nil,nil,nil
 	run.book_order,run.book_watch=nil,nil
 	run.next_order, run.next_pickup_scan, run.hazard_hold = 0, 0, nil
-	run.next_think, run.next_ground, run.focus, run.last_shot, run.err_seen = 0, 0, nil, nil, nil
+	run.next_think, run.next_ground, run.focus, run.last_shot = 0, 0, nil, nil
 	run.box_anchor, run.body_trapped_until, run.body_trapped_pos = nil, nil, nil
 	run._gs_val, run._gs_next = nil, nil
 	run.crystal_click_t, run.crystal_yield_until, run.had_crystal_at, run.crystal_wait = nil, nil, nil, nil

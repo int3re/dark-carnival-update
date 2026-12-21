@@ -53,6 +53,40 @@ function M.wall_blocked_xy(x, y, t)
 	return wall_cell_blocked(run.wall_cells, grid_key(cell_of(x), cell_of(y)), t or now_fn())
 end
 
+-- Cast targets need live handles, not the route cache's rounded coordinates.
+-- A successful empty radius query must never trigger a full map scan.
+function M.tree_active(tree)
+	if not tree or not Entity.IsEntity(tree) then return false end
+	if not (Tree and Tree.IsActive) then return true end
+	local ok, active = pcall(Tree.IsActive, tree)
+	return ok and active
+end
+
+function M.nearby_trees(pos, radius, allow_full_scan)
+	local result, seen = {}, {}
+	local function collect(list)
+		if type(list) ~= "table" then return end
+		for _, tree in ipairs(list) do
+			if not seen[tree] and M.tree_active(tree) then
+				seen[tree] = true
+				local p = Entity.GetAbsOrigin(tree)
+				if p and (p.x-pos.x)^2 + (p.y-pos.y)^2 <= radius*radius then
+					result[#result+1] = {unit=tree, pos=p}
+				end
+			end
+		end
+	end
+	local ok, list
+	if Trees and Trees.InRadius then ok, list = pcall(Trees.InRadius, pos, radius, true) end
+	if not ok and allow_full_scan and Trees and Trees.GetAll then ok, list = pcall(Trees.GetAll) end
+	if ok then collect(list) end
+	if TempTrees and TempTrees.InRadius then
+		ok, list = pcall(TempTrees.InRadius, pos, radius)
+		if ok then collect(list) end
+	end
+	return result
+end
+
 -- Sample the dynamic tree list once per update. A new obstacle can
 -- invalidate even a route with an unexpired TTL. Count alone misses a
 -- simultaneous removal and replacement, so compare positions periodically.
@@ -70,7 +104,7 @@ function M.refresh_trees()
 	local coords={}
 	if n~=0 then
 		for _,tr in ipairs(TempTrees.GetAll() or {}) do
-			local o=tr and Entity.IsEntity(tr) and Entity.GetAbsOrigin(tr)
+			local o=M.tree_active(tr) and Entity.GetAbsOrigin(tr)
 			if o then coords[#coords+1],coords[#coords+2]=o.x,o.y end
 		end
 	end

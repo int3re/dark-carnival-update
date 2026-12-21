@@ -128,7 +128,9 @@ function B.pick_meta(hero,vector,previous)
 		for _,ab in ipairs(vector.learned or {}) do
 			if matches(ab.name,r.prefix) then votes=votes+math.min(ab.level or 0,4)*0.07 end
 		end
-		local value=prior+votes+math.min(aff,4)*1.12
+		-- When several paths start with the same souvenir (e.g. Kunkka),
+		-- let two matching affixes outweigh a narrow first-place lead.
+		local value=prior+votes+math.min(aff,4)*1.15
 		local last=previous and previous.route
 		if last and last.prefix==r.prefix and last.skill==r.skill and previous.invested>0 then
 			-- A weak new signal should not strand a partly completed build.
@@ -459,7 +461,9 @@ local bosses={
 	aghanim=words("black_king_bar pipe hurricane_pike force_staff"),
 }
 B.boss_profiles=bosses
-local boots={item_dc_boots_of_bearing="tranquil",item_boots_of_bearing="tranquil",
+local boots={item_power_treads="treads",item_phase_boots="phase",item_arcane_boots="arcane",
+	item_dc_tranquil_boots="tranquil",item_tranquil_boots="tranquil",item_dc_force_boots="force",
+	item_dc_boots_of_bearing="tranquil",item_boots_of_bearing="tranquil",
 	item_guardian_greaves="arcane",item_treads_of_ermacor="treads",item_berserkers_sabatons="phase"}
 function B.conflicting_boot(id,counts)
 	local d=items[id]

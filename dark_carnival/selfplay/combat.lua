@@ -250,6 +250,42 @@ function spot.boss_aoe_radius(npc, name)
 	return best
 end
 
+-- Estimate time to free a teammate. Sample each box separately, including
+-- when the team is attacking a different box than our current target.
+function spot.rescue_time(hero,u,d,hit,t)
+	local n=u.npc
+	local hp=Entity.GetHealth(n)
+	if not hp or hp<=0 then return end
+	local cap=math.max(1,Entity.GetMaxHealth(n) or hp)
+	local cache=run.rescue_samples
+	if not cache or cache.room~=run.encounter or cache.owner~=hero or t<cache.t or t-cache.t>2 then
+		cache={room=run.encounter,owner=hero}
+		run.rescue_samples=cache
+	end
+	cache.t=t
+	local id=Entity.GetIndex(n)
+	local row=cache[id]
+	if not row or row.npc~=n or row.cap~=cap or t-row.seen>1.2 or hp>row.last then
+		row={npc=n,cap=cap,hp=hp,at=t,rate=0}
+		cache[id]=row
+	elseif t-row.at>=0.5 then
+		row.rate=math.max(0,row.hp-hp)/(t-row.at)
+		row.at,row.hp=t,hp
+	end
+	row.seen,row.last=t,hp
+	local range=(NPC.GetAttackRange(hero) or 150)+(NPC.GetAttackRangeBonus(hero) or 0)
+		+(NPC.GetHullRadius(hero) or 24)+(u.hull or 24)-8
+	local walk=math.max(0,d-range)/math.max(100,NPC.GetMoveSpeed(hero) or 300)
+	local spa=NPC.GetSecondsPerAttack(hero,false) or 0.65
+	if spa<0.15 or spa>3 then spa=0.65 end
+	-- Hit-counter boxes ignore raw damage. Observed damage can include us,
+	-- so never add our own DPS to a sample taken while already in range.
+	local damage=cap<=30 and 1 or hit*math.max(0.1,NPC.GetArmorDamageMultiplier(n) or 1)*0.85
+	local rate=math.max(row.rate,damage/spa)
+	if row.rate>0 and hp<=row.rate*walk then return end
+	return walk+math.max(0,hp-row.rate*walk)/rate,walk
+end
+
 -- reach and threat per enemy; threat follows attack damage, ~30 damage is 1
 local function size_up(units, hero)
 	local hmax = (hero and Entity.GetMaxHealth(hero)) or 700
@@ -361,14 +397,31 @@ local function size_up(units, hero)
 	local max_coffin_d = is_solo and 2100 or 1700
 	-- Pre-scan coffins so we always focus ONE coffin at a time (lowest HP% -> closest) instead of splitting damage!
 	local best_full_coffin, best_full_sc = nil, math.huge
-	if need_clear_coffins then
+	local rescue_target,rescue_score
+	local rescue_on=final and hero and ui.save_coffins:Get() and not boss_race_ok
+	if final then
 		for i = 1, #units do
 			local u = units[i]
 			if u.visible ~= false and (u.hp or 1)>0 and (not u.prio_destroy or u.is_coffin) then
 				local lname = (u.name or NPC.GetUnitName(u.npc) or ""):lower()
 				if is_coffin_name(lname) and (not use_sp_c or spot.point_inside(u.x, u.y, 44)) then
 					local cd = hero and fight.dist(hx_s, hy_s, u.x, u.y) or 0
-					if cd <= max_coffin_d then
+					if lname=="npc_dota_cogliacci_summon_box" and u.npc and Entity.IsEntity(u.npc)
+						and NPC.HasModifier(u.npc,"modifier_dark_carnival_cogliacci_respawn_box") then
+						if rescue_on and cd<=1200 and Entity.IsAlive(u.npc) and not Entity.IsDormant(u.npc)
+							and not NPC.HasState(u.npc,Enum.ModifierState.MODIFIER_STATE_INVULNERABLE) then
+							local eta,walk=spot.rescue_time(hero,u,cd,hero_hit,t_now)
+							-- Do not cross the arena for a long rescue. Keep a nearby
+							-- teammate reachable when the boss is still out of range.
+							local fallback=walk==0 and (not boss_u_s or (boss_ttk>12 and
+								fight.dist(hx_s,hy_s,boss_u_s.x,boss_u_s.y)>(NPC.GetAttackRange(hero) or 150)
+								+(NPC.GetAttackRangeBonus(hero) or 0)+120))
+							if eta and ((eta<=8 and eta<boss_ttk) or fallback) then
+								local score=eta-(run.focus==u.npc and 0.45 or 0)
+								if not rescue_score or score<rescue_score then rescue_target,rescue_score=u,score end
+							end
+						end
+					elseif need_clear_coffins and cd <= max_coffin_d then
 						local chp = u.hp or Entity.GetHealth(u.npc) or 0
 						local cmax = math.max(1, Entity.GetMaxHealth(u.npc) or chp)
 						local cfr = chp / cmax
@@ -400,18 +453,17 @@ local function size_up(units, hero)
 				local chtk = (cmax <= 30) and chp or (chp / math.max(45, hero_hit))
 				local cd = hero and fight.dist(hx_s, hy_s, u.x, u.y) or 9999
 				local in_sp_ok = u.visible~=false and chp>0 and ((not use_sp_c) or spot.point_inside(u.x, u.y, 44))
-				local rescue=in_sp_ok and final and not boss_race_ok and cd<=math.min(1200,max_coffin_d)
-					and lname=="npc_dota_cogliacci_summon_box"
+				local player_box=final and lname=="npc_dota_cogliacci_summon_box"
 					and NPC.HasModifier(npc,"modifier_dark_carnival_cogliacci_respawn_box")
 				local finish_low = in_sp_ok and cd <= max_coffin_d and (
 					(not boss_race_ok and (cfr <= 0.38 or chtk <= 3.5 or (cfr <= 0.52 and cd <= 750)))
 					or (boss_race_ok and boss_hp_frac > 0.05 and (cfr <= 0.22 or chtk <= 2.5) and cd <= 850)
 				)
-				if rescue then
-					-- The respawn modifier identifies a trapped player. HP alone
-					-- cannot distinguish this box from the moving summons.
-					u.prio_destroy=1490+math.floor((1-cfr)*80)
-					u.attack_only=cmax<=30
+				if player_box then
+					if u==rescue_target then
+						u.prio_destroy=1490+math.floor((1-cfr)*80)
+						u.attack_only=cmax<=30
+					elseif run.focus==npc then run.focus=nil end
 				elseif finish_low then
 					-- Low/chipped coffin: ALL heroes immediately converge & finish it off before it hatches!
 					u.decoy = false
@@ -642,7 +694,7 @@ function spot.reset()
 	spot.lights, spot.tracks, spot.particles, spot.hooks = {}, {}, {}, {}
 	spot.active, spot.aim, spot.best, spot.logged_far, spot.last_phase = false, nil, nil, 0, 0
 	spot._any_boss = nil
-	run.cog_chase,run.boss_dps_t=nil,nil
+	run.cog_chase,run.boss_dps_t,run.rescue_samples=nil,nil,nil
 end
 
 function spot.cog_room()
@@ -2518,6 +2570,84 @@ local function burst_pressure(t,hp)
 	return hp<=0.82 and p and p.room==run.encounter and p.until_t and t>=p.start and t<p.until_t
 end
 
+-- A circle of ordinary melee attackers powers Counter Helix and Moment
+-- of Courage. Do not equate that with permission to tank spells or bosses.
+function spot.pack_contact(hero,units,pos,target,t,hp)
+	if hp<0.44 or not target or target.prio_destroy then return false end
+	local key=hero_key(hero):gsub("_dc$","")
+	if (key~="axe" and key~="legion_commander") or not fight.can_strike(hero,target,0.12) then return false end
+	if not clear_line(pos,Vector(target.x,target.y,pos.z)) then return false end
+	local p=run.pressure
+	if burst_pressure(t,hp) and (hp<0.58 or (p.hits or 0)<2 or scope.pressure_time(hero,p,t)<2.6) then return false end
+	local hits=0
+	for _,u in ipairs(units) do
+		if u.prio_destroy or u.hero or u.caster_boss or (u.big and spot.is_stage_boss(u.npc,u.name)) then return false end
+		if u.visible~=false and not u.decoy and (u.hp or 0)>0 and (u.x-pos.x)^2+(u.y-pos.y)^2<=360^2 then
+			if fight.elite(u) or u.caster then return false end
+			if not u.ranged then hits=hits+1 end
+		end
+	end
+	if hits<1 then return false end
+	local passive,protected
+	if key=="axe" then
+		passive=learned(hero,"axe_counter_helix_dc") or learned(hero,"axe_counter_helix")
+		protected=NPC.HasModifier(hero,"modifier_axe_berserkers_call_armor")
+			or NPC.HasModifier(hero,"modifier_item_dark_carnival_relic_red_mist_war_drum_call")
+			or NPC.HasModifier(hero,"modifier_item_dark_carnival_relic_raging_rotor_frenzy")
+			or NPC.HasModifier(hero,"modifier_axe_battle_hunger_dc")
+	else
+		passive=learned(hero,"legion_commander_moment_of_courage_dc") or learned(hero,"legion_commander_moment_of_courage")
+		protected=NPC.HasModifier(hero,"modifier_legion_commander_press_the_attack")
+			or NPC.HasModifier(hero,"modifier_legion_commander_press_the_attack_dc")
+	end
+	-- Limit commitment until there is sustain. Effects must be active,
+	-- learning Press or Battle Hunger does not itself confer healing.
+	if protected then return hits<=10 or (hits<=14 and hp>=0.70) end
+	if passive then return hp>=0.54 and (hits<=6 or (hits<=9 and hp>=0.72)) end
+	return hp>=0.72 and hits<=4
+end
+
+-- Dodge completion only reopens the order gate. The animation clock
+-- still decides when the next hit can actually leave.
+function spot.resume_window(hero,t)
+	local at=shared.dodge_resume_at
+	return at and t>=at and t-at<=2 and t-at<=attack_interval(hero)+0.20
+		and (not shared.last_attack_t or shared.last_attack_t<at)
+		and t>=(run.next_order or 0) and t>=(run.hazard_hold or 0) and t>=(shared.dodge_until or 0)
+		and t>=(run.manual_until or 0) and t>=(run.external_until or 0)
+		and not (shared.dc_dodger_pending or run.in_airlock or run.dialog or run.minigame
+			or fight.lc_duel or spot.active or shared.dc_spotlight_active or fight.busy(hero))
+		and run.on and ui.fight:Get()
+end
+
+-- Ordinary wave attacks share the same animation clock and order filter
+-- as boss attacks. Resume only in place, never via an attack-move chase.
+function spot.wave_recover(hero,units,pos,target,t,hp,range,press,standing)
+	local resumed=shared.dodge_resume_at
+	if not resumed then return false end
+	if not standing and (hp<0.45 or burst_pressure(t,hp) or press>=3
+		or (press>0 and (NPC.IsRanged(hero) or hp<0.58))) then return false end
+	local swinging,ready=attack_clock(hero,t,pos.x,pos.y,range,attack_interval(hero))
+	if swinging then return true end
+	if not ready or fight.busy(hero) then return false end
+	local hit
+	for _,u in ipairs(units) do
+		if u.prio_destroy or u.caster_boss or (u.big and spot.is_stage_boss(u.npc,u.name)) then return false end
+		if (not hit or u==target) and fight.can_strike(hero,u,0.12)
+			and clear_line(pos,Vector(u.x,u.y,pos.z)) then hit=u end
+	end
+	if not hit then return false end
+	if start_swing(hero,hit.npc,t,attack_point(hero),nil,false,true) then
+		if run.swing and run.swing.target==hit.npc then
+			run.focus=hit.npc
+			set_task("fight","resume")
+			log("resume attack",hit.name,string.format("%.0fms",(t-resumed)*1000))
+		end
+		return true
+	end
+	return false
+end
+
 -- Test the route before the melee pack is already on top of us.
 -- A fast-cut waypoint can be a few steps away from an entire next wave.
 function scope.crowded_route(pos,units,goal,hp)
@@ -2719,8 +2849,8 @@ local function boss_attack_safe(hero,u,pos,hp,ranged)
 	return true
 end
 
-local function hold_boss(hero,t)
-	set_task("boss")
+local function hold_in_range(hero,t,frontline)
+	if frontline then set_task("fight","frontline") else set_task("boss") end
 	run.spot,run.mv,run.flee_lock=nil,nil,nil
 	-- A previous move order outlives the dodge. Stop it once on reaching
 	-- firing distance. Do not stop a swing or restart the attack loop.
@@ -3346,7 +3476,7 @@ function spot.follow_cog(hero,boss,inv,units,pos,t)
 	local nearby=0
 	for _,u in ipairs(units) do
 		if u.npc~=boss and u.visible~=false and (u.hp or 0)>0 and not u.decoy then
-			if u.prio_destroy or (u.name=="npc_dota_cogliacci_summon_box" and u.npc and
+			if u.prio_destroy or (ui.save_coffins:Get() and u.name=="npc_dota_cogliacci_summon_box" and u.npc and
 				(u.x-pos.x)^2+(u.y-pos.y)^2<=1200^2 and
 				NPC.HasModifier(u.npc,"modifier_dark_carnival_cogliacci_respawn_box")) then
 				run.cog_chase=nil
@@ -3500,6 +3630,13 @@ function scope.legion_guard(hero,units,pos,t,hp,range,rooted)
 	local swinging,ready=attack_clock(hero,t,pos.x,pos.y,range,attack_interval(hero))
 	if swinging or NPC.IsStunned(hero) or fight.busy(hero) then return true end
 	sustain(hero)
+	if can_hit and ready and hp>=0.55 and not burst_pressure(t,hp) and spot.resume_window(hero,t)
+		and fight.can_strike(hero,victim,0.12) and spot.point_hazard(pos.x,pos.y,t)<0.25
+		and (not shared.danger_at or shared.danger_at(pos.x,pos.y)<=0.25)
+		and start_swing(hero,victim.npc,t,attack_point(hero),nil,false,true) then
+		set_task("fight","legion_arena")
+		return true
+	end
 	if fight_step(hero,inside,false,true,{no_dash=true,trapped=rooted,kiting=false}) then return true end
 	if can_hit then
 		set_task("fight","legion_arena")
@@ -3649,8 +3786,9 @@ function combat_step(hero, units, goal, pull, anchor, goal_final, exit_rush, doo
 		goal, pull = run.guard_zone.center, 1.3
 	end
 	run.cleave = hero_key(hero):find("kunkka", 1, true) and not exit_rush and not fight.brawl
-	local wave=not (exit_rush or door_left or run.guard_zone or (goal and (pull or 0)>=1.4) or run.minigame or fight.brawl
+	local wave_ok=not (exit_rush or door_left or run.guard_zone or run.minigame or fight.brawl
 		or wants("DefeatBoss") or spot.active or shared.dc_spotlight_active or shared.dc_dodger_pending)
+	local wave=wave_ok and not (goal and (pull or 0)>=1.4)
 	local finish=wave and spot.elite_finish(hero,units,pos,range)
 	local shot_time=wave and not (run.swing or run._is_bex or run.cleave or run.snap_physical or run._is_sniper
 		or run.priority or run.survive_boss) and t or nil
@@ -3665,9 +3803,22 @@ function combat_step(hero, units, goal, pull, anchor, goal_final, exit_rush, doo
 				math.floor(team_focus.hp or 0), #units), 4.5)
 	end
 	local nearest = fight.nearest(hx, hy, units)
+	-- A regroup order allows one hit on the way, but never a prolonged stand.
+	local contact_ok=wave_ok and (not goal or (run.team_goal and goal_final==run.team_goal))
+		and run.on and ui.fight:Get() and t>=(run.hazard_hold or 0)
+		and not (is_rooted or is_tethered or retreat_hint or run.in_airlock or run.dialog or run.survive_boss
+			or fight.lc_duel or (run.encounter or ""):find("^bonus_") or NPC.IsStunned(hero))
+		and t>=(shared.dodge_until or 0) and t>=(run.manual_until or 0) and t>=(run.external_until or 0)
+		and t-(run.revived or -99)>=3
+	local resume_hit=spot.resume_window(hero,t)
+	local resume=contact_ok and resume_hit
+	local contact=contact_ok and not ranged and spot.pack_contact(hero,units,pos,target,t,hp)
+	if (contact or resume) and (spot.point_hazard(hx,hy,t)>=0.25
+		or (shared.danger_at and (shared.danger_at(hx,hy) or 0)>0.25)) then contact,resume=false,false end
+	local standing=contact and not goal
 	if not finish and not door_left and run.priority and not (target and (target.prio_destroy or bonus_chicken(target))) and not (team_focus and team_focus.prio_destroy) then
 		team_focus = run.priority
-		if target and not run.swing and not goal and not fight.elite(target)
+		if target and not standing and not run.swing and not goal and not fight.elite(target)
 			and not (run.snap_physical and not run.priority.prio_destroy and not fight.elite(run.priority))
 			and not (run.cleave and fight.cleave_score(fight.tide_cone(hero,attack_point(hero)),units,target,hx,hy)>=8)
 			and not (not ranged and spot.finale(run.priority))
@@ -3733,6 +3884,11 @@ function combat_step(hero, units, goal, pull, anchor, goal_final, exit_rush, doo
 		end
 	end
 	local close_u,press=pressure_ring(pos,units)
+	if resume and not box_chaser and spot.wave_recover(hero,units,pos,target,t,hp,range,press,contact) then return true end
+	if standing then
+		run.breakout,run.flee_lock,run.peel,run.body_jam=nil,nil,nil,nil
+		shared.kiting_until=t
+	end
 	local blocked,walls
 	if press>=2 or is_rooted then blocked,walls=ring_terrain(pos,close_u) end
 	local largo=hero_key(hero):gsub("_dc$","")=="largo"
@@ -3806,7 +3962,7 @@ function combat_step(hero, units, goal, pull, anchor, goal_final, exit_rush, doo
 			end
 		end
 	end
-	if not (hold_field or exit_rush or is_rooted or is_tethered or fight.brawl or NPC.IsStunned(hero))
+	if not (standing or hold_field or exit_rush or is_rooted or is_tethered or fight.brawl or NPC.IsStunned(hero))
 		and (boxed or (run.breakout and run.breakout.dest and t<run.breakout.until_t and press>0)) then
 		if boxed and spot.point_hazard(hx,hy,t)<0.5 and scope.arc_cover(hero,units,t,math.huge,hp,true) then return true end
 		if boxed and hero_key(hero):gsub("_dc$","")=="gyrocopter" and not (shared.dc_dodger_pending
@@ -3857,7 +4013,7 @@ function combat_step(hero, units, goal, pull, anchor, goal_final, exit_rush, doo
 	else
 		run.breakout,run.body_jam=nil,nil
 	end
-	local trapped=is_rooted or (not hold_field and not exit_rush and not is_tethered and not fight.brawl and boxed)
+	local trapped=is_rooted or (not standing and not hold_field and not exit_rush and not is_tethered and not fight.brawl and boxed)
 	if largo and fight.largo_active(hero) then
 		run.swing,run.anim,run.last_shot=nil,nil,nil
 		if run.last_move and run.last_move.issued_attack then run.last_move=nil end
@@ -3881,7 +4037,7 @@ function combat_step(hero, units, goal, pull, anchor, goal_final, exit_rush, doo
 			return true
 		end
 	end
-	local kiting_now = (not hold_field and not trapped) and (box_chaser~=nil or exit_rush or (hp < (run.frontline and 0.40 or 0.64) and close_melee > 0) or close_melee > engage_limit(hero, hp) * (run.frontline and 1.15 or 0.78) or t < (shared.kiting_until or 0))
+	local kiting_now = (not standing and not hold_field and not trapped) and (box_chaser~=nil or exit_rush or (hp < (run.frontline and 0.40 or 0.64) and close_melee > 0) or close_melee > engage_limit(hero, hp) * (run.frontline and 1.15 or 0.78) or t < (shared.kiting_until or 0))
 	local cast_max_cp
 	if not trapped then
 		cast_max_cp = exit_rush and 0.22 or ((kiting_now and close_melee >= 2.5 and hp < 0.50) and 0.28 or nil)
@@ -3895,39 +4051,21 @@ function combat_step(hero, units, goal, pull, anchor, goal_final, exit_rush, doo
 		and boss_attack_safe(hero,target,pos,hp,ranged) and spot.point_hazard(hx,hy,t)<0.8
 	-- Resume on the first safe attack frame. A nearby add doesn't make an
 	-- already reachable boss disappear, and a long attack cooldown can outlast 200 ms.
-	local resumed=shared.dodge_resume_at
-	local seer_resume=resumed and t>=resumed and t-resumed<=1.2 and hp>=0.55 and not ranged
-		and not (spot.active or shared.dc_spotlight_active or shared.dc_dodger_pending or kiting_now)
-		and hero_key(hero):gsub("_dc$","")=="dark_seer"
-	if ready and resumed and t>=resumed and t-resumed<=math.min(1.2,spa+0.20)
-		and (not shared.last_attack_t or shared.last_attack_t<resumed)
-		and not (exit_rush or goal or trapped or is_tethered or run.guard_zone or fight.brawl)
-		and hp>=0.40 and not (target and target.prio_destroy) then
-		local hit = solo_boss and target or nil
-		if ranged and not (box_chaser or spot.active or shared.dc_spotlight_active or shared.dc_dodger_pending
-			or kiting_now or run.survive_boss or run.minigame or door_left or is_rooted)
-			and spot.cog_room() and t>=(shared.dodge_until or 0) and spot.point_hazard(hx,hy,t)<0.25 then
-			local reach=range-(NPC.GetHullRadius(hero) or 24)-8
-			for _,u in ipairs(units) do
-				if u.prio_destroy then hit=nil;break end
-				if spot.finale(u) and (u.hp or 0)>1 and fight.boss_available(u)
-					and fight.volley_target(u,true) and boss_attack_safe(hero,u,pos,hp,true)
-					and fight.dist(hx,hy,u.x,u.y)<=reach and clear_line(pos,Vector(u.x,u.y,pos.z)) then hit=u end
-			end
+	if ready and resume_hit and not (exit_rush or goal or trapped or is_tethered
+		or run.guard_zone or fight.brawl or door_left or box_chaser or retreat_hint or run.survive_boss)
+		and hp>=0.40 and not (target and target.prio_destroy)
+		and spot.point_hazard(hx,hy,t)<0.25 and (not shared.danger_at or (shared.danger_at(hx,hy) or 0)<=0.25) then
+		-- An add must not distract us from an accessible stage boss. Keep
+		-- priority objects, imminent melee pressure and cast zones above DPS.
+		local hit
+		for _,u in ipairs(units) do
+			if u.prio_destroy then hit=nil; break end
+			if u.big and (solo_boss or (not ranged and spot.finale(u)) or (not kiting_now and (ranged or hp>=0.55)))
+				and (u.hp or 0)>1 and fight.boss_available(u) and boss_attack_safe(hero,u,pos,hp,ranged)
+				and fight.can_strike(hero,u,0.12) and clear_line(pos,Vector(u.x,u.y,pos.z))
+				and (not hit or u==target or spot.finale(u)) then hit=u end
 		end
-		if not ranged then
-			for _,u in ipairs(units) do
-				if u.prio_destroy then hit=nil; break end
-				if (spot.finale(u) or (seer_resume and u.big and u.name and u.name:find("_automaton$")
-					and not NPC.HasState(u.npc,Enum.ModifierState.MODIFIER_STATE_INVULNERABLE)))
-					and (u.hp or 0)>1 and boss_attack_safe(hero,u,pos,hp,false)
-					and fight.dist(hx,hy,u.x,u.y)<=range+(u.hull or 24)-8
-					and clear_line(pos,Vector(u.x,u.y,pos.z)) and spot.point_hazard(hx,hy,t)<0.8 then
-					hit=u
-				end
-			end
-		end
-		if hit and start_swing(hero,hit.npc,t,point,units) then
+		if hit and start_swing(hero,hit.npc,t,point,nil,false,true) then
 			set_task("boss")
 			run.focus=hit.npc
 			return true
@@ -4007,6 +4145,18 @@ function combat_step(hero, units, goal, pull, anchor, goal_final, exit_rush, doo
 		snap_volley=volley, tide=tide,exit_rush=exit_rush,kiting=kiting_now, max_cp=cast_max_cp, trapped=trapped, boss_uptime=solo_boss,
 		next_attack_in=solo_boss and run.anim and math.max(0,run.anim.t+spa-t) or 0,
 		no_dash=is_tethered or is_rooted or exit_rush, chain_escape=kiting_now and not spot.active}) then return true end
+	-- Defensive spells and taunts have already had their turn. Stay within
+	-- counterattack range instead of breaking out between ordinary swings.
+	if standing and not shield and not fight.busy(hero) and not NPC.IsStunned(hero)
+		and fight.can_strike(hero,target,0.10) then
+		run.focus=target.npc
+		if not ready then return hold_in_range(hero,t,true) end
+		if start_swing(hero,target.npc,t,point,nil,false,true) then
+			run.spot,run.mv=nil,nil
+			set_task("fight","frontline")
+			return true
+		end
+	end
 	-- Do not interrupt a shot or leave overlapping fields for a rune.
 	if fight.aw_drop and fight.aw_rune_spawn_t and t>=fight.aw_rune_spawn_t and t-fight.aw_rune_spawn_t<6
 		and not (run.swing or shield or exit_rush or door_left or shared.dc_dodger_pending or spot.active
@@ -4378,8 +4528,9 @@ function combat_step(hero, units, goal, pull, anchor, goal_final, exit_rush, doo
 		end
 	end
 	if boss_fight_mode and boss_tgt and not ranged and not spot.active and not shared.dc_spotlight_active
-		and (spot.finale(boss_tgt) or (resumed and t>=resumed and t-resumed<=1.2 and hp>=0.55
-			and (#units==1 or (seer_resume and close_melee<=2.5)) and boss_tgt.name and boss_tgt.name:find("_automaton$")
+		and (spot.finale(boss_tgt) or (resume_hit and hp>=0.55
+			and (#units==1 or (not kiting_now and close_melee<=2.5 and (run.frontline or hero_key(hero):gsub("_dc$","")=="dark_seer")))
+			and boss_tgt.name and boss_tgt.name:find("_automaton$")
 			and (not boss_tgt.boss_state or (not boss_tgt.boss_state.enraged
 				and (boss_tgt.boss_state.aura_r or 0)<=0 and (boss_tgt.boss_state.cast_r or 0)<=0))))
 		and not NPC.HasState(boss_tgt.npc,Enum.ModifierState.MODIFIER_STATE_INVULNERABLE)
@@ -4409,7 +4560,7 @@ function combat_step(hero, units, goal, pull, anchor, goal_final, exit_rush, doo
 				and start_swing(hero,target.npc,t,point,units) then return true end
 		elseif clear_line(pos,Vector(boss_tgt.x,boss_tgt.y,pos.z)) then
 			run.focus,run.boss_path=boss_tgt.npc,nil
-			if not ready then return hold_boss(hero,t) end
+			if not ready then return hold_in_range(hero,t) end
 			if start_swing(hero,boss_tgt.npc,t,point,units) then
 				set_task("boss")
 				return true
@@ -4618,7 +4769,7 @@ function combat_step(hero, units, goal, pull, anchor, goal_final, exit_rush, doo
 			start_swing(hero,target.npc,t,point,units)
 			return true
 		end
-		return hold_boss(hero,t)
+		return hold_in_range(hero,t)
 	end
 	if pump and pump_target and not evade and not pinched and here_haz < 1.0 then
 		if not front and boss_fight_mode and boss_tgt and not boss_tgt.caster_boss
@@ -5257,7 +5408,7 @@ function combat_step(hero, units, goal, pull, anchor, goal_final, exit_rush, doo
 			if st and st.enraged and not nearest.rage_flank and (st.extra_r or 0)>stop then
 				-- Do not walk back into a fast frontal Swipe between retreats.
 				stop=st.extra_r+15
-				if d<=stop+30 and d>=st.extra_r then return hold_boss(hero,t) end
+				if d<=stop+30 and d>=st.extra_r then return hold_in_range(hero,t) end
 			end
 		end
 		local nvec = Vector(nearest.x, nearest.y, nearest.z or pos.z)
@@ -5818,8 +5969,8 @@ function fight_step(hero, units, on_the_move, no_attack, opts)
 	local hkl = hero_key(hero):lower()
 	if hkl:find("arc_warden",1,true) and wants("Survive") and not wants("DefeatBoss") then ctx.wave_left=phase_left() end
 	-- Parallel summon/clone micro (Arc Warden Tempest Double + controllable clones/golems) — never blocks main hero!
+	ctx.items_enabled=ui.items:Get() and not (run.minigame or run.in_airlock or run.in_vestibule)
 	if not (opts.breakout or opts.local_defense) and fight.micro_summons then
-		ctx.items_enabled=ui.items:Get() and not (run.minigame or run.in_airlock or run.in_vestibule)
 		ctx.golem_run=run
         fight.micro_summons(hero,ctx)
 	end
@@ -5887,6 +6038,10 @@ function fight_step(hero, units, on_the_move, no_attack, opts)
 	local is_bex = hkl:find("bex", 1, true) ~= nil
 	local is_arc = hkl:find("arc_warden", 1, true) ~= nil
 	local is_lc = hkl:find("legion_commander", 1, true) ~= nil
+	if is_lc then
+		ctx.wave_age=run.stage_start_at and math.max(0,now()-run.stage_start_at)
+		if wants("Survive") and not wants("DefeatBoss") then ctx.wave_left=phase_left() end
+	end
 	-- Invoker: full 10-spell dynamic brain (casts ready D/F spells, minimal-orb burst invokes, auto-orbs)
 	-- CRITICAL: orbs & Invoke are instant 0-cast-point actions — NEVER return true on "invoke",
 	-- so selfplay keeps kiting, dodging, moving, using items, and attacking without freezing!
@@ -5980,7 +6135,16 @@ function fight_step(hero, units, on_the_move, no_attack, opts)
 	if not largo_in_song and not is_invoker and not is_bex then
 	if fight.hero_brain_step then
 		local hb_fired, hb_cp, hb_inst = fight.hero_brain_step(hero, ctx, combat_spell_enabled)
-		if hb_fired then
+			if not hb_fired and run._is_axe and ctx.axe_gather and not opts.kiting and not run.swing
+				and not ctx.dodge_pending and not ctx.exit_rush and not ctx.spotlight and not shared.dc_dodger_pending then
+				local p=Entity.GetAbsOrigin(hero)
+				local goal=Vector(ctx.axe_gather.x,ctx.axe_gather.y,p.z)
+				if clear_line(p,goal) and plates.clear_line_wide(p,goal,20) and move_to(goal,false)~=false then
+					run.next_order=now()+0.12
+					return true
+				end
+			end
+			if hb_fired then
 			if ctx.cast_name and ctx.cast_name:find("snapfire_mortimer_kisses",1,true) then run.kisses_at=now() end
 			if ctx.cast_name and ctx.cast_name:find("snapfire_lil_shredder",1,true) then run.snap_shred_t=now() end
 			scope.ext.pt_on_cast(hero, hb_cp or 0)

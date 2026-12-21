@@ -23,6 +23,9 @@ local function shackle_target(hero,ab,ctx,hx,hy)
 		-- 20% all damage for a bound captain or boss, 2% for a creep.
 		return base+(fight.elite(u) and 4 or 0.4)
 	end
+	-- A tree can secure a full stun on a lone target. A second enemy is
+	-- still better. Count a tree latch only once, even in dense woods.
+	local trees
 	local best,rank=nil,-math.huge
 	for _,u in ipairs(ctx.units) do
 		local d=dist(hx,hy,u.x,u.y)
@@ -32,13 +35,24 @@ local function shackle_target(hero,ab,ctx,hx,hy)
 			local dx,dy=x-hx,y-hy
 			local len=math.max(1,dist(hx,hy,x,y))
 			local score=value(u)+(ctx.focus==u and 0.3 or 0)
+			local linked=false
+			local function in_cone(vx,vy)
+				local gap=vx*vx+vy*vy
+				return gap>1 and gap<=behind*behind and dx*vx+dy*vy>=edge*len*math.sqrt(gap)
+			end
 			for _,v in ipairs(ctx.units) do
 				if v~=u and not (v.immune or v.attack_only or v.decoy) and v.visible~=false and (v.hp or 1)>0 then
 					local vx,vy=v.x+v.vx*t-x,v.y+v.vy*t-y
-					local gap=vx*vx+vy*vy
-					if gap>1 and gap<=behind*behind and dx*vx+dy*vy>=edge*len*math.sqrt(gap) then
+					if in_cone(vx,vy) then
+						linked=true
 						score=score+value(v)+0.5
 					end
+				end
+			end
+			if not linked and #ctx.units>1 and score+1>rank then
+				trees=trees or scope.use("assets.dc_nav").nearby_trees(Entity.GetAbsOrigin(hero),reach+behind+400)
+				for _,tree in ipairs(trees) do
+					if in_cone(tree.pos.x-x,tree.pos.y-y) then score=score+1; break end
 				end
 			end
 			if score>rank then best,rank=u,score end

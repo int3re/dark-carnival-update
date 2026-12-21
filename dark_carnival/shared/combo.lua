@@ -47,7 +47,16 @@ ui.enable:ToolTip(S.enable_tip)
 ui.key = menu:Find("Combo Key") or menu:Bind("Combo Key", Enum.ButtonCode.KEY_SPACE, "\u{f11c}")
 ui.key:ForceLocalization(S.key)
 ui.key:ToolTip(S.key_tip)
-shared.combo_held = function() return ui.enable:Get() and ui.key:IsDown() end
+-- Space typed in chat must not start a combo as the chat closes.
+local combo_blocked = false
+function shared.combo_held()
+	if not ui.enable:Get() or not ui.key:IsDown() then
+		combo_blocked = false
+		return false
+	end
+	if shared.input_captured() then combo_blocked = true end
+	return not combo_blocked
+end
 
 -- the hero's spells; filled in once we know the hero
 ui.abilities = menu:Find("Combo Abilities") or menu:MultiSelect("Combo Abilities", {}, true)
@@ -182,7 +191,7 @@ function combo.OnUpdate()
 		state.next_list = now + 1
 		refresh_abilities(hero)
 	end
-	if not ui.key:IsDown() or (shared.player_driving and shared.player_driving(hero)) then
+	if not shared.combo_held() or (shared.player_driving and shared.player_driving(hero)) then
 		state.attack_target = nil
 		return
 	end
@@ -224,6 +233,7 @@ function combo.OnUpdate()
 end
 
 function combo.OnGameEnd()
+	combo_blocked = false
 	shown = ""
 	state.attack_target = nil
 end

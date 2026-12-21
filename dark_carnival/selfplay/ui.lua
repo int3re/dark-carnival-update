@@ -184,6 +184,10 @@ do
 			or "Tanks hold the allied arena and focus captains. Ranged heroes keep their distance. Exits and dodges take priority.")
 	ui.level = switch(fight_gear, "Level Spells", true, "\u{f062}", S.level, S.level_tip)
 	ui.spotlight = switch(fight_gear, "Boss Spotlight", true, "\u{f185}", S.spotlight, S.spotlight_tip)
+	ui.save_coffins = switch(fight_gear, "Cogliacci: Save Ally Coffins", true, "\u{f21e}",
+		ru and "Кольяччи · спасать союзников из ящиков" or "Cogliacci · rescue trapped teammates",
+		ru and "Выбирает ящик, который команда успеет разбить быстрее. Учитывает время подхода и помощь союзников. Если босса можно добить, продолжает бить босса."
+			or "Prefer the fastest rescue, including travel time and allied damage. Keep attacking the boss when a quick finish is possible.")
 
 	ui.items = switch(tasks, "Use Items", true, "\u{f290}", S.items, S.items_tip)
 

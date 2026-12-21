@@ -1046,15 +1046,13 @@ local function radial_margin(x,y,t,hull)
 end
 
 local WHEEL_HORIZON = 3.30
-local function meteor(h)
-	return h and (h.label=="elite_meteoric_target" or h.label=="elite_meteoric") and h.x and h.y
-end
+local meteor=HAZ.is_meteor
 
 -- Leave a projectile lane on a diagonal leading to the open door.
 -- The normal planner still rejects walls, bodies and other incoming hits.
 -- The warning and the spawned projectile can replace one another during the same sidestep.
 function D.lane_volley(h)
-	return h and (h.bubble_lane or h.ranged_shot or h.volley or h.ability_name=="jester_arrow_barrage"
+	return h and ((h.chain_frost and h.sh=="capsule") or h.bubble_lane or h.ranged_shot or h.volley or h.ability_name=="jester_arrow_barrage"
         or h.label=="clinkz_searing_arrow_l" or h.ability_name=="ranged_clown_attack"
 		or h.ability_name=="dark_carnival_bubble_cannon" or h.label=="bubble_cannon"
 		or h.label=="ranged_tower_good_linear")
@@ -1252,7 +1250,7 @@ local function build_candidates(hx, hy, hull, q, ctx, spot_sz, t, tether_anchor,
 	end
 	if meteor(pri) then
 		-- Evaluate full exits, including the near edge for an off-centre hero.
-		local edge=(pri.r or 275)+hull+52
+		local edge=(pri.r or 275)+hull+HAZ.METEOR_PAD+36
 		for i=1,RAY_N do
 			add(pri.x+RAY_COS[i]*edge,pri.y+RAY_SIN[i]*edge,540)
 		end
@@ -1513,6 +1511,10 @@ local function build_candidates(hx, hy, hull, q, ctx, spot_sz, t, tether_anchor,
 				add(hx + ca * 400, hy + sa * 400, 360 - pen)
 				add(hx + ca * 560, hy + sa * 560, 420 - pen)
 			end
+		end
+		if pri.ravage and pri.sh=="circle" then
+			-- Leave room for one sidestep when the actual spokes become visible.
+			r_exit=math.max(r_exit,pri.r+hull+140)
 		end
 		if pri.sh ~= "wheel_proj" and dl > r_exit - 48 then
 			r_exit = dl + 48
@@ -2187,6 +2189,8 @@ local function find_best_escape(hero, hpos, def, q, filter_fn, ctx, spot_sz)
 	local hx, hy, hz_z = hpos.x, hpos.y, hpos.z or 0
 	local t = def.gt
 	local ms = def.ms
+	local pull,pull_in=HAZ.lich_pull(t)
+	if ctx and (ctx.manual_play or ctx.exit_run or ctx.rush_door) then pull=nil end
 	local w_lag = math.max(WHEEL_DELAY, math.min(0.18, auto_latency() + 0.05))
 	local wheels = {lag=w_lag,look=volley_window(q),other_ms=def.other_ms}
 	local flying_w, spawn_w, w_ax, w_ay = collect_wheels(t)
@@ -2330,6 +2334,13 @@ local function find_best_escape(hero, hpos, def, q, filter_fn, ctx, spot_sz)
 			local rank = strictly_safe and 3 or (seg.outside_safe and 0 or (seg.end_danger > 0 and 1 or 2))
 			local reach_w = radial and 750 or (spot_sz and q.danger <= 0) and 150 or (is_tether_break and 320 or ((is_wheel or has_wheels) and 520 or (multi_whip and 950 or 1850)))
 			local sc = bonus + roshan_bonus - t_reach*reach_w - seg.exposure*2000
+			if strictly_safe and pull and dist>10 and def.bkb_rem<pull_in+0.14 then
+				-- Compare only the progress actually possible before control.
+				local f=math.min(1,math.max(0,pull_in-ft-w_lag)*ms/dist)
+				local ox,oy=hx-pull.x,hy-pull.y
+				local gain=math.sqrt((ox+dx*f)^2+(oy+dy*f)^2)-math.sqrt(ox^2+oy^2)
+				sc=sc+math.min(180,gain)*5
+			end
 			if strictly_safe and q.primary and q.primary.cog_speed then
 				sc=sc-HAZ.escape.scuttle_risk(q.primary,hx,hy,dx,dy,t,ft+w_lag,dist/ms,def.hull)
 			end
@@ -2608,10 +2619,15 @@ local function find_best_escape(hero, hpos, def, q, filter_fn, ctx, spot_sz)
 				if ad < anti_clump then sc = sc - (anti_clump - ad) * 14 end
 			end
 
+			if q.primary and q.primary.ravage and q.primary.sh=="circle" then
+				local pri=q.primary
+				local clearance=math.sqrt((cx-pri.x)^2+(cy-pri.y)^2)-pri.r-def.hull
+				sc=sc+math.min(140,clearance)*17
+			end
 			if meteor(q.primary) then
 				local h=q.primary
 				local margin=math.sqrt((cx-h.x)^2+(cy-h.y)^2)-(h.r or 275)-def.hull
-				if margin<26 then
+				if margin<HAZ.METEOR_PAD then
 					rank,strictly_safe=math.min(rank,1),false
 					sc=sc-5000+margin*15
 				elseif seg.meteor_late then
@@ -2677,7 +2693,7 @@ local function find_best_escape(hero, hpos, def, q, filter_fn, ctx, spot_sz)
     end
     if best_rank < 3 and pri and (pri.sh == "circle" or pri.sh == "zone")
 		and not (best and (pri.bounce or pri.burn or pri.whip or pri.gaoler or pri.time_field) and best_rank>=2.8)
-		and (not meteor(pri) or not best or (best.x-pri.x)^2+(best.y-pri.y)^2 < ((pri.r or 275)+def.hull+26)^2)
+		and (not meteor(pri) or not best or (best.x-pri.x)^2+(best.y-pri.y)^2 < ((pri.r or 275)+def.hull+HAZ.METEOR_PAD)^2)
 		and not has_wheels and not spot_sz and not def.tethered and not q.spread
 		and pri.x and pri.y and q.count == 1 and (hx-pri.x)^2+(hy-pri.y)^2 < ((pri.r or 200)+def.hull)^2 then
 		local shortest = math.huge
@@ -2968,9 +2984,10 @@ end
 
 function D.end_field(hero,ctx,q)
 	if ctx and ctx.stop_field and ctx.stop_field(hero,"dc_selfplay",false) then
+		local reported=D.last_reason=="stop_freezing_field"
 		D.commit,D.pending,last_move_x,last_move_y=nil,nil,nil,nil
 		D.state,D.last_reason,D.active="escape","stop_freezing_field",true
-		if Log and Log.Write then Log.Write(string.format("[DC-Dodger] stop_freezing_field why=%s eta=%.0fms",
+		if not reported and Log and Log.Write then Log.Write(string.format("[DC-Dodger] stop_freezing_field why=%s eta=%.0fms",
 			tostring(q.primary and q.primary.label or (q.outside_safe and "spotlight" or "unknown")),(q.min_tti or 0)*1000)) end
 		return true
 	end
@@ -3169,14 +3186,15 @@ local forward_escapes = {
 -- An arriving command needs a network round trip, cast point, a render
 -- sample and a small server/input allowance. Keep the deadline bounded
 -- even when a paused frame or an invalid latency sample is reported.
-function D.cyclone_window(ab)
+function D.cyclone_window(ab,ally)
 	local frame=1/30
 	if GlobalVars and GlobalVars.GetAbsFrameTime then
 		local ok,dt=pcall(GlobalVars.GetAbsFrameTime)
 		if ok and type(dt)=="number" and dt>0 then frame=math.min(0.10,dt) end
 	end
 	local cp=ab and Ability.GetCastPoint(ab,false) or 0
-	return math.max(0.12,math.min(0.35,auto_latency()+math.max(0,cp)+frame+0.055))
+	if ally then return math.max(0.12,math.min(0.35,auto_latency()+math.max(0,cp)+frame+0.055)) end
+	return math.max(0.235,math.min(0.35,auto_latency()+math.max(0,cp)+2*frame+0.135))
 end
 
 local function cyclone_self(hero,def,ab,eta)
@@ -3201,6 +3219,7 @@ local function cyclone_self(hero,def,ab,eta)
 	if not ok or accepted==false then return false end
 	mark_sent(ab,t)
 	D.cyclone_until,shared.cyclone_until=gt+0.15,gt+0.15
+	D.lift={at=gt,hero=hero,item=ab}
 	D.commit,D.last_escape_step,D.volley_path=nil,nil,nil
 	last_move_x,last_move_y=nil,nil
 	D.issued_step=true
@@ -3208,7 +3227,7 @@ local function cyclone_self(hero,def,ab,eta)
 end
 
 function D.wheel_lift(hero,p,def,q,walk)
-	if (walk and walk.safe) or not q.wheel_count or q.wheel_count<1 or q.min_tti>0.35 then return false end
+	if not q.wheel_count or q.wheel_count<1 then return false end
 	local gt,hull=def.gt,def.hull
 	local eta=HAZ.wheel_impact(p.x,p.y,gt,hull,0,0,0.35)
 	if not eta then return false end
@@ -3422,6 +3441,25 @@ function D.edge_window(p,t)
 	if not e then return false end
 	if t<e.at or t>=e.until_t then D.edge=nil;return false end
 	if e.wheel then return D.wheel_pressure(p,t) end
+	if e.chain then
+		local h=e.chain
+		if math.abs((p.x-h.x)*h.uy-(p.y-h.y)*h.ux)>=e.pad or (p.x-e.tx)^2+(p.y-e.ty)^2<=28^2 then
+			D.edge=nil
+			return false
+		end
+		return true
+	end
+	if e.ravage then
+		-- The cast object is refreshed each scan. Key the handoff on the cast,
+		-- and release it immediately if interrupted or replaced by live arms.
+		for _,h in ipairs(HAZ.active_list()) do
+			if h.ravage and h.sh=="circle" and h.id==e.ravage and h.cast_start==e.cast then
+				return (p.x-h.x)^2+(p.y-h.y)^2<=e.pad^2
+			end
+		end
+		D.edge=nil
+		return false
+	end
 	if e.sx and (p.x-e.sx)^2+(p.y-e.sy)^2>=e.step^2 then
 		D.edge=nil
 		return false
@@ -3432,7 +3470,13 @@ end
 function D.note_escape(h,def,hx,hy)
 	if not h then return end
 	local t=def.gt
-	if h.wheel then
+	if h.ravage and h.sh=="circle" and h.t0 and h.t0>t then
+		D.edge={at=t,until_t=h.t0,ravage=h.id,cast=h.cast_start,pad=h.r+(def.hull or 24)+245}
+	elseif meteor(h) and h.r and h.t_hit and h.t_hit>t then
+		-- Keep only a return-path guard after the marker vanishes. Ranged
+		-- attacks from safe ground need not wait for the landing animation.
+		D.meteor_exit={h=h,at=t,hero=def.hero}
+	elseif h.wheel then
 		D.edge={at=t,until_t=t+0.40,wheel=true}
 	elseif (h.trample or (h.pulverize and not h.precaution)) and h.x and h.y and hx and hy then
 		-- A channel can disappear one frame before the moving aura appears.
@@ -3540,6 +3584,14 @@ local function issue_dodge_move(hero, pt, hx, hy, why, hold, def, filter_fn, for
 		return false
 	end
 	local hz=forecast and forecast.primary
+	if D.edge and D.edge.chain then D.edge=nil end
+	if not hold and def and hz and hz.chain_frost and hz.sh=="capsule" and hz.ux and hz.uy then
+		local pad=(hz.w or 75)+def.hull+48
+		D.edge={at=def.gt,until_t=def.gt+0.32,chain=hz,pad=pad,tx=pt.x,ty=pt.y}
+		if hz.layer=="cast" then
+			D.chain_exit={at=def.gt,until_t=def.gt+0.68,h=hz,hero=hero,pad=pad}
+		end
+	end
 	if not hold and def and hz and (hz.pulverize or hz.trample) then
 		D.note_escape(hz,def,hx,hy)
 	end
@@ -3723,6 +3775,67 @@ function D.jelly_path(hero,p,x,y,def,filter_fn)
 	return ok and direct
 end
 
+-- Applied only to autoplay orders. Check the path up to impact, including
+-- chases that start from outside the area while the boss is still casting.
+-- The facing warning can vanish a scan before the first projectile.
+-- Keep only a short return-path guard. The live ball then owns the path.
+function D.chain_return(hero,p,x,y,def,filter)
+	local e=D.chain_exit
+	if not e then return false end
+	local h=e.h
+	if def.gt<e.at or def.gt>=e.until_t or hero~=e.hero or shared.in_airlock
+		or (h.src_ent and (not Entity.IsEntity(h.src_ent) or not Entity.IsAlive(h.src_ent))) then
+		D.chain_exit=nil
+		return false
+	end
+	for _,shot in ipairs(HAZ.active_list()) do
+		if shot.chain_frost and shot.layer=="lin" and shot.source_idx==h.source_idx and (shot.launch or shot.t0)>=e.at-0.09 then
+			D.chain_exit=nil
+			return false
+		end
+	end
+	local dx,dy=x-p.x,y-p.y
+	local len=math.sqrt(dx*dx+dy*dy)
+	if len<1 then return false end
+	local rx,ry=p.x-h.x,p.y-h.y
+	local side=rx*h.uy-ry*h.ux
+	local drift=dx*h.uy-dy*h.ux
+	if side*drift>=0 then return false end
+	local f=math.min(1,def.ms*(e.until_t-def.gt)/len,math.abs(side/drift))
+	local ahead=(rx+dx*f)*h.ux+(ry+dy*f)*h.uy
+	return ahead>=-def.hull and ahead<=h.dist+def.hull and math.abs(side+drift*f)<e.pad
+		and filter(h,math.max(0,h.t_hit-def.gt))
+end
+
+function D.returns_to_hazard(hero,p,x,y,def,filter)
+	if D.chain_exit and D.chain_return(hero,p,x,y,def,filter) then return true end
+	local dx,dy=x-p.x,y-p.y
+	local len2=dx*dx+dy*dy
+	if len2<1 then return false end
+	local function crosses(h,until_t)
+		local left=until_t-def.gt
+		if left<=0 then return false end
+		local rx,ry=p.x-h.x,p.y-h.y
+		local toward=-(rx*dx+ry*dy)
+		if toward<=0 then return false end
+		local f=math.min(1,toward/len2,def.ms*left/math.sqrt(len2))
+		local radius=h.r+def.hull+(h.ravage and 48 or HAZ.METEOR_PAD)
+		return (rx+dx*f)^2+(ry+dy*f)^2<radius^2 and filter(h,math.max(0,h.t_hit-def.gt))
+	end
+	local prev=D.meteor_exit
+	if prev then
+		local h=prev.h
+		local deadline=h.meteor_timer and h.meteor_timer+0.25 or h.t_hit+0.95
+		if def.gt<prev.at or def.gt>=deadline or (prev.hero and hero~=prev.hero) then D.meteor_exit=nil
+		elseif crosses(h,deadline) then return true end
+	end
+	for _,h in ipairs(HAZ.active_list()) do
+		if h.sh=="circle" and (h.ravage or meteor(h)) and h.x and h.y and h.r and h.t_hit
+			and crosses(h,h.ravage and h.t_hit or (h.t_exp or h.t_hit)) then return true end
+	end
+	return false
+end
+
 function D.filter_order(hero, kind, target, pos, diff, context, active)
 	if shared.auto_dodge_v4 and not shared.auto_dodge_v4:Get() then return 'allow',pos end
 	if not check_context(hero, context) then return "allow", pos end
@@ -3755,7 +3868,7 @@ function D.filter_order(hero, kind, target, pos, diff, context, active)
 		-- Already in attack range (zero movement needed) -> ALLOW 100% DPS!
 		if dx * dx + dy * dy <= math.max(1, atk_r + melee_hulls(hero,target) - 8) ^ 2 then
 			if not D.light_attack_ok(hero,nearest_spotlight(hx,hy),hx,hy) then return "block",nil end
-			if inside.primary and (inside.primary.ice_aim or inside.primary.spire or inside.primary.frost_aura or inside.primary.wheel
+			if inside.primary and (inside.primary.ravage or meteor(inside.primary) or inside.primary.ice_aim or inside.primary.spire or inside.primary.frost_aura or inside.primary.wheel
 				or (inside.primary.guarded and inside.primary.sh=="capsule")) then return "block",nil end
 			return "allow", pos
 		end
@@ -3770,6 +3883,7 @@ function D.filter_order(hero, kind, target, pos, diff, context, active)
 		return "allow", pos
 	end
 
+	if not rush_door and D.returns_to_hazard(hero,hpos,dest_x,dest_y,def,filter_fn) then return "block",nil end
 	if (kind==ORDER_ATK or kind==ORDER_AMOVE) and HAZ.ball_ahead(hx,hy,dest_x,dest_y,def.gt,def.ms,
 		def.hull,face_time(hero,dest_x,dest_y,hz_z),WHEEL_ORDER.lag) then return "block",nil end
 	local light = nearest_spotlight(hx,hy)
@@ -3841,7 +3955,8 @@ function D.filter_order(hero, kind, target, pos, diff, context, active)
 		local ok_d, ok_l = check_walkable(hx, hy, sx, sy, hz_z)
 		if ok_d and ok_l and not segment_bodyblocked(hx,hy,sx,sy,def.hull,blockers) then
 			local sseg = HAZ.eval_segment(hx, hy, sx, sy, def.gt, def.ms, filter_fn, face_time(hero,sx,sy,hz_z), WHEEL_ORDER)
-			if not (sseg.guarded or sseg.wheel_hits or sseg.blast_hit or sseg.bounce or sseg.imminent_mid or sseg.outside_safe) and sseg.end_danger==0 then
+			if not (sseg.guarded or sseg.wheel_hits or sseg.blast_hit or sseg.bounce or sseg.imminent_mid or sseg.outside_safe) and sseg.end_danger==0
+				and not (D.chain_exit and not rush_door and D.chain_return(hero,hpos,sx,sy,def,filter_fn)) then
 				local cpen = seg.wheel_hits and D.melee_pressure(sx,sy,enemies,def.hp_frac)
 					or creep_crowd_penalty(sx, sy, hx, hy, enemies, is_ranged_h, def.hp_frac, pack_info, kiting_f, is_boss_f)
 				local sc = 200 - math.abs(ang) * 100 + cpen * 0.45
@@ -3969,6 +4084,140 @@ function D.step_finished(c,x,y,hero,t,hull,stage)
 		and (ax*dy-ay*dx)^2<=length*math.min(24,hull)^2
 end
 
+-- Only a confirmed self Wind Waker can steer. A regular cyclone just suspends combat.
+function D.air_tick(hero,t)
+	local wind=NPC.HasModifier(hero,"modifier_wind_waker_cyclone")
+	local eul=NPC.HasModifier(hero,"modifier_eul_cyclone")
+	local cast=D.lift
+	if cast and (hero~=cast.hero or t<cast.at or t-cast.at>3.1) then cast,D.lift=nil,nil end
+	local mod
+	if wind or eul then
+		mod=NPC.GetModifier and NPC.GetModifier(hero,wind and "modifier_wind_waker_cyclone" or "modifier_eul_cyclone")
+	elseif cast and (cast.wrapped or t-cast.at<0.65) then
+		-- Some event effects wrap the cyclone. Accept the wrapper only
+		-- when it belongs to the exact item that issued the self cast.
+		for _,candidate in ipairs(NPC.GetModifiers(hero) or {}) do
+			if (Modifier.GetName(candidate) or ""):find("cyclone",1,true) then
+				local ok,source=pcall(Modifier.GetAbility,candidate)
+				if ok and source==cast.item then mod,cast.wrapped=candidate,true;break end
+			end
+		end
+	end
+	if not wind and not eul and not mod then
+		D.air=nil
+		return false
+	end
+	if not wind then
+		local ok,source=pcall(Modifier.GetAbility,mod)
+		wind=ok and source and source==NPC.GetItem(hero,"item_wind_waker",false)
+		if (not ok or not source) and cast and NPC.GetItem(hero,"item_wind_waker",false)==cast.item and (Ability.GetCooldown(cast.item) or 0)>0 then wind=true end
+	end
+	D.commit,D.volley_path,D.last_escape_step=nil,nil,nil
+	last_move_x,last_move_y=nil,nil
+	if not wind then D.air=nil; return true,"Eul" end
+	local a=D.air
+	if not a or a.hero~=hero or t<a.at or t-a.at>3.2 or t-(a.last or t)>0.42 then
+		a={at=t,hero=hero}
+		D.air=a
+	end
+	a.last=t
+	if t<(a.next or 0) then return true,"WindWaker" end
+	a.next=t+0.085
+	local ok,die=pcall(Modifier.GetDieTime,mod)
+	local land=ok and type(die)=="number" and die>=t and die<=t+3 and die or a.at+2.5
+	local p=Entity.GetAbsOrigin(hero)
+	local z=p.z or 0
+	if World and World.GetGroundZ then
+		local valid,floor=pcall(World.GetGroundZ,p.x,p.y)
+		if valid and type(floor)=="number" then z=floor end
+	end
+	local hull=NPC.GetHullRadius(hero) or 24
+	local reach=math.min(570,math.max(0,land-t-auto_latency()-0.05)*math.min(300,NPC.GetMoveSpeed(hero) or 300))
+	local function other(h,tti)
+		if h.landing and h.eta and h.eta<land-0.18 then return false end
+		if h.t_exp and h.t_exp<land-0.14 and not h.landing then return false end
+		return not (h.wheel and h.sh=="capsule") and tti<=0.48
+	end
+	local function risk(x,y)
+		local at=math.max(t,land-0.14)
+		local q=HAZ.query(x,y,at,other,18,hull)
+		local score=q.danger*90
+		if HAZ.wheel_impact(x,y,at,hull+28,0,0,0.68,nil,nil,true) then score=score+1500 end
+		-- Ball predictions refresh every scan, so their short cache TTL is not the impact time.
+		for _,h in ipairs(HAZ.active_list()) do
+			if h.bounce and h.eta and h.eta>=at and h.eta<=land+0.5
+				and (x-h.x)^2+(y-h.y)^2<((h.r or 232)+hull+32)^2 then score=score+900 end
+		end
+		return score
+	end
+	local here=risk(p.x,p.y)
+	local x,y,score=p.x,p.y,here
+	if a.x and (a.x-p.x)^2+(a.y-p.y)^2<=(reach+24)^2 and risk(a.x,a.y)==0 then
+		if (a.x-p.x)^2+(a.y-p.y)^2<24^2 and here==0 then
+			if not NPC.IsRunning(hero) then return true,"WindWaker" end
+		elseif NPC.IsRunning(hero) then return true,"WindWaker"
+		else x,y,score=a.x,a.y,0 end
+	elseif here>0 then
+		for k=1,3 do
+			local r=math.min(reach,k*185)
+			if r<32 then break end
+			for i=0,15 do
+				local theta=i*math.pi/8
+				local cx,cy=p.x+r*math.cos(theta),p.y+r*math.sin(theta)
+				local cost=risk(cx,cy)
+				if cost<score then
+					local valid,clear=check_walkable(p.x,p.y,cx,cy,z)
+					if valid and clear then x,y,score=cx,cy,cost end
+				end
+			end
+			if score==0 or r==reach then break end
+		end
+	end
+	-- Cancel an inherited chase even if the current position is already clear.
+	local hold=x==p.x and y==p.y
+	if hold and not a.x and not NPC.IsRunning(hero) then return true,"WindWaker" end
+	local player=Players.GetLocal()
+	if player and t>=(a.sent or 0) and humanizer_ready(os.clock()) then
+		local accepted,result=pcall(Player.PrepareUnitOrders,player,hold and Enum.UnitOrder.DOTA_UNIT_ORDER_HOLD_POSITION or ORDER_MOVE,
+			nil,Vector(x,y,z),nil,ISSUER,hero,false,false,false,true,DODGER_TAG)
+		if accepted and result~=false then
+			a.sent=t+0.145
+			if hold then a.x,a.y=nil,nil else a.x,a.y=x,y end
+			if Log and Log.Write then Log.Write(string.format("[DC-Dodger] WindWaker landing %.2f (%.0f,%.0f) risk %.0f -> %.0f",land,x,y,here,score)) end
+		end
+	end
+	return true,"WindWaker"
+end
+
+-- Open distance just before the forced pull. A live shot or landing
+-- always has priority over this preparatory step.
+function D.lich_step(hero,p,def,ctx,filter)
+	local src,left=HAZ.lich_pull(def.gt)
+	if not src or def.tethered or def.bkb_rem>left+0.14 or (ctx and (ctx.manual_play or ctx.exit_run or ctx.exit_lane)) then return false end
+	local dx,dy=p.x-src.x,p.y-src.y
+	local dist=math.sqrt(dx*dx+dy*dy)
+	if dist<1 or dist>1700 then return false end
+	local _,blockers=collect_enemies(hero,p,false,def.gt)
+	local step=math.min(355,math.max(110,def.ms*(left+0.12)))
+	local ux,uy=dx/dist,dy/dist
+	for _,a in ipairs({0,0.64,-0.64,1.14,-1.14}) do
+		local c,s=math.cos(a),math.sin(a)
+		local x,y=p.x+step*(ux*c-uy*s),p.y+step*(uy*c+ux*s)
+		local ok,clear=check_walkable(p.x,p.y,x,y,p.z)
+		if ok and clear and not segment_bodyblocked(p.x,p.y,x,y,def.hull,blockers)
+			and not D.returns_to_hazard(hero,p,x,y,def,filter) then
+			local seg=HAZ.eval_segment(p.x,p.y,x,y,def.gt,def.ms,filter,face_time(hero,x,y,p.z),WHEEL_ORDER)
+			if seg.end_danger==0 and not (seg.guarded or seg.imminent_mid or seg.other_hit or seg.wheel_hits
+				or seg.bounce or seg.blast_hit or seg.landing or seg.outside_safe) then
+				D.commit,D.state,D.last_reason=nil,"step","lich_impending_gaze"
+				D.active=issue_dodge_move(hero,{x=x,y=y,z=p.z,safe=true},p.x,p.y,D.last_reason,false,def,filter,{min_tti=left})
+				return D.active
+			end
+		end
+	end
+	return false
+end
+
 function D.tick(hero, ctx)
 	D.cyclone_attempted=nil
 	enemy_snapshot=nil
@@ -3994,7 +4243,24 @@ function D.tick(hero, ctx)
 		D.commit = nil
 		D.last_preview = nil
 		D.last_reason = ctx_reason
-		if ctx_reason=="disabled" then D.after_control=GameRules.GetGameTime()+0.38 end
+		if ctx_reason=="disabled" then
+			local t=GameRules.GetGameTime()
+			if (not D.after_control or t>D.after_control) and Log and Log.Write
+				and tostring((ctx and ctx.encounter) or shared.run_stage):find("lich_automaton",1,true) then
+				local mods={}
+				local read,list=pcall(NPC.GetModifiers,hero)
+				for _,m in ipairs(read and list or {}) do
+					local ok,name=pcall(Modifier.GetName,m)
+					if ok and type(name)=="string" and (name:find("lich",1,true) or name:find("gaze",1,true)
+						or name:find("stun",1,true) or name:find("fear",1,true) or name:find("taunt",1,true)) then
+						mods[#mods+1]=name
+					end
+				end
+				Log.Write(string.format("[DC-Dodger] Lich control t=%.2f gaze=%s mods=%s",t,tostring(HAZ.gaze_at or "-"),table.concat(mods,",")))
+			end
+			D.after_control=t+0.38
+			D.edge,D.chain_exit=nil,nil
+		end
 		last_move_x, last_move_y = nil, nil
 		return false
 	end
@@ -4024,6 +4290,7 @@ function D.tick(hero, ctx)
 	local intent=light and "light" or (ctx and ctx.exit_x and "exit" or "fight")
 	if D.intent and D.intent~=intent then
 		D.commit,D.volley_path,D.last_escape_step=nil,nil,nil
+		D.chain_exit,D.edge=nil,nil
 		last_move_x,last_move_y,last_move_defer_t=nil,nil,0
 		stall_streak.n,stall_streak.yield_until,stall_streak.yield_hazard=0,0,nil
 		stall_dirs,detour_side,detour_until={},0,0
@@ -4060,6 +4327,17 @@ function D.tick(hero, ctx)
 	end
 	local cm=ctx and ctx.cm_enabled and ctx.cm_escape and can_walk and ctx_reason=="ok" and not rush_door
 	local q = HAZ.query(hx, hy, def.gt, filter_fn, 0)
+	-- Reserve walking clearance without invalidating a short emergency hop
+	-- which already clears the actual blast and its own landing margin.
+	if q.danger<=0 and not q.outside_safe and can_walk and not rush_door then
+		for _,h in ipairs(HAZ.active_list()) do
+			if meteor(h) and h.r and (h.x-hx)^2+(h.y-hy)^2<(h.r+def.hull+HAZ.METEOR_PAD)^2 then
+				local padded=HAZ.query(hx,hy,def.gt,filter_fn,HAZ.METEOR_PAD)
+				if meteor(padded.primary) then q=padded end
+				break
+			end
+		end
+	end
 	if ctx and ctx.mirana_enabled and can_walk and D.mirana_stop(hero,q,def) then return true end
 	if ctx and ctx.exit_shot and (q.outside_safe or q.spread or q.danger>0)
 		and ctx.exit_shot(hero,def.gt,"dc_selfplay") then
@@ -4113,7 +4391,7 @@ function D.tick(hero, ctx)
 	end
 	if q.danger<=0 and not q.outside_safe and D.after_control and def.gt<=D.after_control then
 		local padded=HAZ.query(hx,hy,def.gt,filter_fn,62)
-		if padded.escape or (padded.primary and (padded.primary.charge or padded.primary.ranged_shot or padded.primary.flame)) then
+		if padded.escape or (padded.primary and (padded.primary.charge or padded.primary.ranged_shot or padded.primary.flame or padded.primary.chain_frost or padded.primary.ice_shot)) then
 				q,finishing_commit=padded,true
 			end
 	end
@@ -4124,7 +4402,7 @@ function D.tick(hero, ctx)
 			-- Do not hand movement back to the attack order on the very edge.
 			-- Re-query live hazards in case the marker expired or the boss turned.
 			local padded=HAZ.query(hx,hy,def.gt,filter_fn,48)
-			if padded.escape or (padded.primary and (padded.primary.charge or padded.primary.ranged_shot or padded.primary.flame)) then
+			if padded.escape or (padded.primary and (padded.primary.charge or padded.primary.ranged_shot or padded.primary.flame or padded.primary.chain_frost or padded.primary.ice_shot)) then
 				q,finishing_commit=padded,true
 			end
 		elseif HAZ.is_active(D.commit.radial) and D.commit.radial.t_exp and cd>16 and cd<350 and D.commit.radial.t_exp>def.gt
@@ -4364,6 +4642,8 @@ function D.tick(hero, ctx)
 			D.active,D.state,D.last_reason=true,"step","edge_clear"
 			return true
 		end
+		if HAZ.gaze_at and not rush_door and not light and can_walk and ctx_reason=="ok"
+			and D.lich_step(hero,hpos,def,ctx,filter_fn) then return true end
 		D.commit = nil
 		last_move_x, last_move_y, last_move_defer_t = nil, nil, 0
 		stall_streak.yield_until, stall_streak.yield_hazard = 0, nil
@@ -4542,7 +4822,7 @@ function D.tick(hero, ctx)
 						or ((q.escape or D.commit.escape) and cseg.escape_gap and cseg.escape_gap<math.min(52,def.ms*0.10)) then replan=true end
 					if (cseg.pie_slack and cseg.pie_slack<0) or (cseg.blast_hit and not D.commit.corner) then replan=true end
 					if meteor(q.primary) and (cseg.meteor_late or (not D.commit.corner and
-					(D.commit.x-q.primary.x)^2+(D.commit.y-q.primary.y)^2 < ((q.primary.r or 275)+def.hull+26)^2)) then replan=true end
+					(D.commit.x-q.primary.x)^2+(D.commit.y-q.primary.y)^2 < ((q.primary.r or 275)+def.hull+HAZ.METEOR_PAD)^2)) then replan=true end
 				if not replan and D.commit.corner and q.count == 1 and q.primary == D.commit.hazard and cd > 22 then
 						fast_commit = {x=D.commit.x,y=D.commit.y,z=hz_z,corner=true,safe=false,t_reach=cd/def.ms+ft}
 					elseif not replan and cseg.end_danger == 0 and not cseg.outside_safe and not cseg.imminent_mid
@@ -4637,7 +4917,7 @@ function D.tick(hero, ctx)
 			and D.force_escape(hero,hpos,def,q,live_lat,walk,t_reach,mobile_field) then return true end
 		if not walk_only and items_allowed and can_walk and not rush_door and ctx_reason=="ok"
 			and D.harpoon_escape(hero,hpos,def,q,live_lat,walk,t_reach) then return true end
-		if not walk_only and items_allowed and D.wheel_lift(hero,hpos,def,q,walk) then return true end
+		if not walk_only and items_allowed and not D.cyclone_attempted and D.wheel_lift(hero,hpos,def,q,walk) then return true end
 		if mobile_field and steering and should_break_channel(q,def) and (blocked or not walk or not walk.safe)
 			and D.end_field(hero,ctx,q) then return true end
 	elseif mobile_field and steering and q.outside_safe and D.end_field(hero,ctx,q) then
@@ -4741,7 +5021,7 @@ function D.tick(hero, ctx)
 				x = best_pt.x, y = best_pt.y, z = best_pt.z,
 				corner = best_pt.corner, hazard = best_pt.corner and q.primary or nil,
 				continuation=best_pt.continuation,started=def.gt,initial_dist=math.sqrt((best_pt.x-hx)^2+(best_pt.y-hy)^2),
-				escape = (q.escape or HAZ.escape.urgent(q.primary) or (q.primary and (q.primary.charge or q.primary.ranged_shot or q.primary.flame))) and true or nil,
+				escape = (q.escape or HAZ.escape.urgent(q.primary) or (q.primary and (q.primary.charge or q.primary.ranged_shot or q.primary.flame or q.primary.chain_frost or q.primary.ice_shot))) and true or nil,
 				radial = q.primary and (q.primary.radial_ray or q.primary.pugna_warning or q.primary.icicle_warning) and q.primary or nil,
 				wheel_row = q.primary and q.primary.wheel and not best_pt.safe,
             wheel_until = q.primary and q.primary.wheel and best_pt.safe and def.gt+math.min(1.05,t_reach+0.12) or nil,
@@ -4797,6 +5077,7 @@ function D.draw_preview()
 end
 
 function D.reset()
+	D.air,D.lift=nil,nil
 	D.harp_at=nil
 	D.mirana_stopped,D.last_mirana=nil,nil
 	D.cyclone_attempted=nil
@@ -4808,8 +5089,8 @@ function D.reset()
 	D.motion_sample,WHEEL_ORDER.other_ms,D.turn_checked=nil,nil,nil
 	D.trample_clear,D.volley_path=nil,nil
 	D.force_next,D.field_walk=nil,nil
-	D.after_control=nil
-	D.cm_until,D.cm_probe,D.edge,D.mass_clock=nil,nil,nil,nil
+	D.after_control,D.chain_exit=nil,nil
+	D.cm_until,D.cm_probe,D.edge,D.mass_clock,D.meteor_exit=nil,nil,nil,nil,nil
 	D.cookie_guard,D.cookie_until,D.cookie_poll,D.light_until=nil,nil,nil,nil
 	D.issued_step = false
 	D.running = false

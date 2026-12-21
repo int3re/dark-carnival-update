@@ -211,8 +211,9 @@ end
 function hb.can_channel(ctx, clearance)
 	if ctx.dodge_pending or ctx.dodge_only or ctx.kiting or ctx.trapped or ctx.spotlight or ctx.finale_volley then return false end
 	if ctx.tag=="dc_selfplay" and not scope.fight.brawl then
-		if scope.use("assets.dc_shared").dc_spotlight_active
-			or scope.use("assets.dc_hazard").finale_channel_unsafe(ctx.hero,GameRules.GetGameTime()) then return false end
+		local hazards,t=scope.use("assets.dc_hazard"),GameRules.GetGameTime()
+		if scope.use("assets.dc_shared").dc_spotlight_active or hazards.finale_channel_unsafe(ctx.hero,t)
+			or hazards.wheel_unresolved(ctx.hero,t) then return false end
 	end
 	local x,y = origin(ctx.hero)
 	if ctx.danger_fn and (ctx.danger_fn(x,y) or 0)>0.25 then return false end

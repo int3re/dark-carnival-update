@@ -104,6 +104,37 @@ end
 
 -- Give the player time to move away from the caster before multiple
 -- wheels or balls reach the same spot. Real projectile checks remain active.
+-- Estimate the landing from successive boss positions only while Bounce Attack is active.
+-- The ball's fixed horizontal speed is not an estimate of the boss's speed.
+local function boss_drop(active,h,p,t)
+    local key="cog_drop:"..h.source_idx
+    local prev=h.drop_sample
+    if not h.bounce_until or t>h.bounce_until or not p.z then
+        active[key],h.drop_sample=nil,nil
+        return
+    end
+    local dt=prev and t-prev.t or 0
+    if prev and dt>=0 and dt<0.035 then return end
+    local sample={x=p.x,y=p.y,z=p.z,t=t}
+    h.drop_sample=sample
+    if not prev or dt<=0 or dt>0.25 then active[key]=nil;return end
+    local floor=h.floor
+    local height=p.z-floor
+    if height<32 or height>2800 then active[key]=nil;return end
+    sample.vz,sample.dt=(p.z-prev.z)/dt,dt
+    local vx,vy=(p.x-prev.x)/dt,(p.y-prev.y)/dt
+    if not prev.vz or vx*vx+vy*vy>1800^2 then active[key]=nil;return end
+    local g=2*(prev.vz-sample.vz)/(dt+prev.dt)
+    if g<500 or g>9000 then return end
+    local vz=sample.vz-g*dt*0.5
+    local left=(vz+math.sqrt(vz*vz+2*g*height))/g
+    if left<=0 or left>1.45 then return end
+    active[key]={id=key,label="cog_bounce_landing",layer="unit",sh="circle",r=232,
+        x=p.x+vx*left,y=p.y+vy*left,z=floor,t0=t,t_hit=t+left,eta=t+left,t_exp=t+math.min(0.23,left+0.1),
+        src_ent=h.src_ent,source_idx=h.source_idx,bounce=true,landing="marker",guarded=true,
+        t=3,dt="magic",dmax=2500,cc=true,ability_name="dark_carnival_cogliacci_bounce_attack"}
+end
+
 function E.finale(active,hero,npc,idx,p,t,spell,hit)
 	local wheel="dark_carnival_cogliacci_wheel_of_wonder"
 	local ball="dark_carnival_cogliacci_bounce_attack"
@@ -139,6 +170,22 @@ function E.finale(active,hero,npc,idx,p,t,spell,hit)
 		h.t_exp=math.max(h.t_exp or 0,t+tail)
 	end
 	h.r=NPC.IsRanged(hero) and math.min(390,math.max(235,(NPC.GetAttackRange(hero) or 400)-125)) or 196
+    -- Give the first bounce room before the ball or its landing decal is visible.
+    if spell==ball and not hit then
+        if not h.bounce_until or t>=h.bounce_until then
+            h.floor=p.z or 0
+            if World and World.GetGroundZ then
+                local ok,z=pcall(World.GetGroundZ,p.x,p.y)
+                if ok and type(z)=="number" then h.floor=z end
+            end
+        end
+        h.bounce_until=t+0.9
+    end
+    boss_drop(active,h,p,t)
+    if t<(h.bounce_until or 0) then
+        h.r=math.max(h.r,410)
+        h.t_exp=math.max(h.t_exp,h.bounce_until)
+    end
 	h.x,h.y,h.z=p.x,p.y,p.z or 0
 end
 

@@ -4,6 +4,26 @@ local clamp=B.clamp
 local function owned(st,id)
 	return B.same_count(st.counts,id)>0
 end
+-- Popular end items are alternatives. A completed personal lifesteal
+-- route is a commitment. An ally's aura or a loose mask isn't one.
+local aura_path={item_vladmir=true,item_ristuls_devotion=true,item_wraith_pact=true}
+local function sustain_conflict(p,id,counts)
+	if not p or not p.sustain_pair or (id~="item_satanic" and not aura_path[id]) then return false end
+	counts=counts or p.counts
+	if B.wanted(id) then return false end
+	if id=="item_satanic" then
+		return B.same_count(counts,"item_vladmir")>0 or B.same_count(counts,"item_ristuls_devotion")>0
+			or B.same_count(counts,"item_wraith_pact")>0
+	end
+	-- Allow upgrading Vladmir already on the hero. Do not start it from
+	-- scratch after Satanic. Explicit requests for its upgrades count too.
+	return B.same_count(counts,"item_satanic")>0 and B.same_count(counts,"item_vladmir")==0
+		and not (id=="item_vladmir" and (B.wanted("item_ristuls_devotion") or B.wanted("item_wraith_pact")))
+end
+function B.sustain_conflict(c,o,counts)
+	return sustain_conflict(c and c.six,o.parent_item or o.item,counts) and not (o.manual_pin and ui.manual_pin:Get())
+end
+
 -- Per-hero fallback for the flexible slot. Keep it independent of the
 -- replay sample and preserve the selected Battlepass path as the main plan.
 -- Columns: emergency, attack pressure, cast pressure, late escape.
@@ -108,7 +128,15 @@ function B.plan_six(c,st,options)
 	-- The HUD shows six projected slots. The shop can offer any item in
 	-- the selected path, including a seventh alternative and its recipe.
 	p.flexible=mode=="adaptive" or strict
-	p.meta,p.required,p.counts={},{},clone(st)
+	if p.flexible then
+		local aura,drain=false,false
+		for _,id in ipairs(route.items) do
+			aura=aura or aura_path[id]
+			drain=drain or id=="item_satanic"
+		end
+		p.sustain_pair=aura and drain
+	end
+	p.meta,p.required,p.counts,p.parents={},{},clone(st),{}
 	-- Index the whole route, but stop descending through an item already
 	-- held. Alternative rows share a budget; identical parts in one row
 	-- need distinct copies. An unfinished parent can require another copy
@@ -121,7 +149,11 @@ function B.plan_six(c,st,options)
 		local choices=B.recipe_variants(id)
 		local selected=B.recipe_parts(id,st.counts)
 		local function descend(row,out)
-			for _,key in ipairs(row) do include(key,1,out,depth+1) end
+			for _,key in ipairs(row) do
+				p.parents[key]=p.parents[key] or {}
+				p.parents[key][id]=true
+				include(key,1,out,depth+1)
+			end
 		end
 		if not choices then descend(selected,need);return end
 		local seen={}
@@ -140,6 +172,7 @@ function B.plan_six(c,st,options)
 		end
 	end
 	local function target(id)
+		if sustain_conflict(p,id) and not owned(st,id) then return end
 		if not id or not items[id] or B.excluded(id) or B.is_banned_item(id,c.view)
 			or (not owned(st,id) and B.conflicting_boot(id,st.counts)) then return end
 		for key,n in pairs(st.counts) do
@@ -154,6 +187,7 @@ function B.plan_six(c,st,options)
 	local pool,by={},{}
 	local boot_branch=B.owned_boot_branch(st.counts)
 	local function add(id,w,why)
+		if sustain_conflict(p,id) and not owned(st,id) then return end
 		local d=items[id]
 		if not d or not d.c or d.c<=0 or id:find("^item_recipe_") then return end
 		local old=by[id]
@@ -180,7 +214,11 @@ function B.plan_six(c,st,options)
 		add(id,w,"meta")
 	end
 	if route.boot then add(route.boot,146,"boots") end
-	for i,id in ipairs(route.opening) do if c.round<=3 then p.open[id]=i end end
+	if c.round<=3 then
+		for i,id in ipairs(route.opening) do
+			if p.meta[id] or not p.flexible then p.open[id]=i end
+		end
+	end
 	for _,e in ipairs(st.equipped or {}) do
 		local d=items[e.name]
 		if d and d.boots then
@@ -216,16 +254,9 @@ function B.plan_six(c,st,options)
 		if bias.held.flak_bombs and c.packs or bias.held.moonstrider_saddle then add("item_mjollnir",124,"affix") end
 		if h=="ursa" and c.packs and not c.boss then add("item_bfury",111,"packs") end
 	end
-	if p.flexible then
-		-- Some routes list both a final item and its component. Fill a gap
-		-- only with equipment observed on this hero in the same data feed.
-		for i,other in ipairs(B.meta_routes[h]) do
-			if other~=route then
-				for j,id in ipairs(other.items) do add(id,40-i*2-j,"fallback") end
-				if not route.boot then add(other.boot,42-i,"fallback") end
-			end
-		end
-	else
+	-- Nested goals (Eul's and Wind Waker, for example) may leave a
+	-- slot empty. Don't fill it by importing another path's equipment.
+	if not p.flexible then
 		for i,id in ipairs(rule.core) do add(id,51-i,"fallback") end
 		for i,id in ipairs(rule[c.focus] or {}) do add(id,48-i,"fallback") end
 		for i,id in ipairs(bias.core or {}) do add(id,42-i,"fallback") end
@@ -251,7 +282,6 @@ function B.plan_six(c,st,options)
 			end
 		end
 		r.weight=r.base+adjust
-		if p.flexible and r.reason=="fallback" then r.weight=r.base-100 end
 		if mode=="adaptive" and p.meta[id]==2 and r.base<180 then
 			r.weight=r.weight+44
 		end
@@ -266,7 +296,6 @@ function B.plan_six(c,st,options)
 			p.slots[#p.slots+1]=r
 			r.index=#p.slots
 			p.by[r.id]=r
-			if p.flexible and r.reason=="fallback" then target(r.id) end
 		elseif not same and r.base>=70 then p.alternatives[r.id]=true end
 	end
 	local left=clone(st)
@@ -317,7 +346,8 @@ function B.meta_grade(c,o)
 	local grade=p.meta[id] or p.meta[id:gsub("^item_dc_","item_")] or p.meta[id:gsub("^item_","item_dc_")] or (p.open[id] and 1) or 0
 	return o.kind=="part" and math.min(grade,1) or grade
 end
-function B.plan_allows(c,o)
+function B.plan_allows(c,o,counts)
+	if B.sustain_conflict(c,o,counts) then return false end
 	local p=c and c.six
 	if o.recipe_only and not (p and p.flexible and B.same_count(p.required,o.item)>0) then return false end
 	if not p or not p.flexible or not o.item or (o.manual_pin and ui.manual_pin:Get()) or o.is_ach_relic or o.is_ach_relic_part or o.tag=="ach_souvenir" then return true end
@@ -336,12 +366,43 @@ function B.needs_copy(c,id,counts)
 	return n>0 and n<B.same_count(p.required,id)
 end
 
+-- Reserve one card for mutually exclusive build choices. An explicit
+-- player pin keeps its slot even when it overrides this preference.
+function B.pin_group(c,id)
+	local p=c and c.six
+	if not (p and p.flexible) then return end
+	if p.sustain_pair and (id=="item_satanic" or aura_path[id]) then return "lifesteal" end
+	if B.repeat_craft[id] and p.required and p.required.item_dc_vambrace then return "vambrace" end
+end
+
+-- A simulated purchase of a complete item can close an entire recipe
+-- before the next inventory read. Keep shared parts for other open goals.
+local function has_open_parent(p,id,counts,depth)
+	if not p.parents or not p.parents[id] or depth>8 then return true end
+	for parent in pairs(p.parents[id]) do
+		if not sustain_conflict(p,parent,counts) and B.same_count(counts,parent)<(p.required[parent] or 1)
+			and has_open_parent(p,parent,counts,depth+1) then return true end
+	end
+	return false
+end
+
+-- A completed item can contain the same component as a different
+-- unfinished goal. Only the remaining recipe justifies buying it again.
+function B.open_component(p,id,counts)
+	return p and p.flexible and p.parents and p.parents[id]~=nil and p.required and p.required[id]~=nil
+		and B.same_count(counts,id)<p.required[id] and has_open_parent(p,id,counts,1)
+end
+
 function B.plan_covered(c,o,counts)
 	local p=c and c.six
 	local id=o.item
 	if not (p and p.flexible and p.required and id and items[id]) or o.kind=="scroll"
 		or o.kind=="life" or scope.TOOL_GOLD[id] or id=="item_aghanims_shard" then return false end
 	counts=counts or p.counts
+	-- Two unaffordable cards may quote the same missing component.
+	-- Re-read the shop after the first purchase before assuming we need another.
+	if o.kind=="part" and o.part_item and B.same_count(counts,o.part_item)>B.same_count(p.counts,o.part_item)
+		and B.same_count(counts,o.part_item)>=math.max(1,B.same_count(p.required,o.part_item)) then return true end
 	local n=B.same_count(counts,id)
 	if n>0 then return not B.needs_copy(c,id,counts) end
 	-- The simulation can buy two cards before the next scan. Once one
@@ -350,7 +411,9 @@ function B.plan_covered(c,o,counts)
 		local row=B.recipe_parts("item_dc_vambrace",counts,id)
 		if not B.same_item(row[1],id) or B.same_count(counts,"item_dc_vambrace")>0 then return true end
 	end
-	if B.same_count(p.required,id)>0 then return false end
+	if B.same_count(p.required,id)>0 then
+		return p.parents~=nil and not has_open_parent(p,id,counts,1)
+	end
 	for key,num in pairs(counts) do
 		if num>0 and B.is_part_of(id,key) then return true end
 	end
@@ -432,6 +495,7 @@ end
 -- A mask fills an active slot immediately even if the remaining shops
 -- cannot pay for Reaver. Never extend the forecast to other ingredients.
 function B.late_mask(c,o,money,counts)
+	if B.sustain_conflict(c,o,counts) then return end
 	if o.item~="item_satanic" or (o.defer and o.defer~="horizon") or not c or (c.round or 0)<12 then return end
 	local p=c.six
 	if not (p and p.flexible and p.meta.item_satanic==2) or B.excluded("item_lifesteal")
@@ -456,6 +520,79 @@ function B.partial_useful(c,o,money,final)
 	if cost<=money then return true end
 	if final or cost>money+math.max(0,p.visits or 0)*(c.income or 1800) then return false end
 	return B.meta_grade(c,o)>0
+end
+
+-- Boots have a separate Battlepass column. Give their missing tier and
+-- siblings the same protection as a ranked final item, including Force Boots.
+function B.boot_step(c,o,counts)
+	local p=c and c.six
+	local id=o and o.item
+	local boot=p and p.route and p.route.boot
+	if not (id and boot and p.flexible and p.meta[boot]==2 and p.required[id]
+		and B.is_part_of(id,boot) and not B.is_raw_component(id)) then return false end
+	counts=counts or p.counts
+	if B.same_count(counts,boot)>0 or B.plan_covered(c,o,counts)
+		or B.conflicting_boot(boot,counts) or B.is_wrong_boot_sibling(id,B.owned_boot_branch(counts),counts)
+		or B.purchase_block(id) or B.purchase_block(boot) or not B.pin_affixes_ok(o,p) then return false end
+	return true
+end
+
+-- Prioritise a real, unfinished parent even if it is later in the
+-- selected route. Never turn a cheap raw stat item into a forced pin.
+function B.priority_part(c,o,counts)
+	local p=c and c.six
+	local id=o and o.item
+	if not (id and p and p.flexible and p.required and p.required[id]) or B.is_raw_component(id) then return end
+	if B.boot_step(c,o,counts) then return p.route.boot end
+	if p.meta[id]~=1 or o.aug_fit=="curse" or B.purchase_block(id) or B.plan_covered(c,o,counts)
+		or B.route_blocked(c,o,counts) or B.sustain_conflict(c,o,counts) then return end
+	counts=counts or p.counts
+	local row=p.path and p.path[id]
+	local parent=row and not row.done and row.id
+	-- An alternate seventh goal has no HUD row. Its parts are still
+	-- relevant if the live recipe tree needs them.
+	if not parent and p.route and p.route.items and B.open_component(p,id,counts) then
+		for _,goal in ipairs(p.route.items) do
+			if p.meta[goal]==2 and B.same_count(counts,goal)==0 and B.is_part_of(id,goal)
+				and not B.purchase_block(goal) then parent=goal;break end
+		end
+	end
+	if not parent or B.same_count(counts,parent)>0 or B.purchase_block(parent)
+		or sustain_conflict(p,parent,counts) then return end
+	local ranks=c.prof and c.prof.bias and c.prof.bias.meta_index
+	if id=="item_sange" and parent=="item_kaya_and_sange" and B.same_count(counts,"item_kaya")==0
+		and (not ranks or (ranks[parent] or 99)>3) then return end
+	return parent
+end
+
+-- Perseverance is two recipes away from Spell Prism.
+function B.prism_step(c,o,counts)
+	local id=o and o.item
+	if id~="item_pers" and id~="item_dc_quickening_charm" then return false end
+	local p=c and c.six
+	if not (p and p.flexible and p.meta.item_dc_spell_prism==2 and p.required[id]) then return false end
+	counts=counts or p.counts
+	if B.same_count(counts,"item_dc_spell_prism")>0 or B.same_count(counts,"item_dc_quickening_charm")>0
+		or B.same_count(counts,id)>0 or B.purchase_block("item_dc_spell_prism")
+		or B.purchase_block("item_dc_quickening_charm") or B.purchase_block(id) then return false end
+	return B.pin_affixes_ok(o,p)
+end
+
+-- Compare the cost of a small stat penalty with the usable hero bonuses
+-- on the remaining components. Never infer a benefit from an unknown row.
+function B.pin_affixes_ok(o,p)
+	if o.aug_fit=="curse" then
+		local loss,bonus=0,0
+		for _,a in ipairs(o.augments or {}) do
+			if a.fit=="curse" then loss=loss+math.max(0,-(a.worth or 0))
+			elseif type(a.ability)=="string" and (a.fit=="great" or a.fit=="good"
+				or (p.hero and p.hero~="" and a.ability:find(p.hero,1,true))) then
+				bonus=bonus+math.max(0,a.worth or 0)
+			end
+		end
+		if loss<=0 or loss>400 or bonus<=0 or loss-bonus>240 then return false end
+	end
+	return true
 end
 
 -- Eul's is a playable intermediate, even before a final Wind Waker is affordable.
@@ -492,7 +629,7 @@ end
 function B.route_blocked(c,o,counts,partial)
 	if not B.route_skip(o,partial) then return false end
 	local part=B.trident_part(c,o,counts)
-	return not part or (part=="hold" and o.item=="item_yasha" and c.six.hero=="techies")
+	return not part
 end
 
 function B.plan_rank(c,o)
@@ -508,7 +645,7 @@ end
 function B.plan_gain(o,value,rep,st,c)
 	local p=c.six
 	if not p or value<=0 or not o.item then return value end
-	if not B.plan_allows(c,o) then o.defer="strict";return -9999 end
+	if not B.plan_allows(c,o,st.counts) then o.defer="strict";return -9999 end
 	if o.is_ach_relic or o.is_ach_relic_part or o.tag=="ach_souvenir" then
 		return p.mode=="collection" and value*1.35 or value
 	end

@@ -256,9 +256,14 @@ function rd.cast_item(hero, it, beh, target, tag, push)
 	return false
 end
 
-function rd.cast_spell_on(hero, ab, target, max_dist, cur_dist, tag, push)
+function rd.cast_spell_on(hero, ab, target, max_dist, cur_dist, tag, push, dispel)
 	if not ready(hero, ab) or (rd.spell_enabled and not rd.spell_enabled(ab))
 		or (fight.nether_ward and fight.nether_ward(hero,nil,ab)) then return false end
+	local name=Ability.GetName(ab)
+	if name=="legion_commander_press_the_attack_dc" or name=="legion_commander_press_the_attack" then
+		local cc=fight.press_target(ab,target)
+		if not cc or (dispel and cc==0) or (target~=hero and fight.is_double(target)) then return false end
+	end
 	local beh = Ability.GetBehavior(ab, false) or Ability.GetBehavior(ab) or 0
 	if has(beh, B_TOGGLE) then return false end
 	if has(beh, B_NO_TARGET) and not has(beh, B_UNIT) then
@@ -377,7 +382,7 @@ function fight.wind_ally(hero,t,tag)
 		if (box and box<=1.1) or (not box and watch) then return false end
 	end
 	if wheel_risk(field,hero,p,t,0.85,true) then return false end
-	local lead=use("assets.dc_dodger").cyclone_window(item)
+	local lead=use("assets.dc_dodger").cyclone_window(item,true)
 	local best,score,reason,hit,turn
 	for _,a in ipairs(fight.heroes()) do
 		if a~=hero and Entity.IsAlive(a) and not Entity.IsDormant(a) and Entity.GetTeamNum(a)==team
@@ -619,7 +624,7 @@ function fight.reactive_defense_tick(hero, tag, push, opts)
 				if not self_sil and not channeling then
 					for i = 1, #rd.DISPEL_SPELLS do
 						local ab = rd.find_spell(spells, rd.DISPEL_SPELLS[i])
-						if ab and rd.cast_spell_on(hero, ab, a.npc, nil, a.d, tag, push) then
+						if ab and rd.cast_spell_on(hero, ab, a.npc, nil, a.d, tag, push, true) then
 							log("reactive", "ally_dispel_spell", Ability.GetName(ab), string.format("d=%.0f", a.d))
 							return true
 						end

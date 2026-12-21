@@ -592,7 +592,76 @@ function B.best_tool_target(tool_name, prof, v, state, extract_slot)
 end
 
 -- Gold value of a Socket Tool (Upgrade / Duplicate) in LTO for bot & overlay alike.
+B.CLEANSER="item_dark_carnival_socket_tool_cleanse"
+
+-- Never spend gold based on the previous grid snapshot. The manager identifies
+-- a particular curse, even if a different item moves into its slot later.
+function B.cleanse_target()
+	local hero=Heroes.GetLocal()
+	if not hero or not scope.ui.cleanse:Get() then return end
+	local lib=B.AUG or use("assets.dc_augments")
+	local aff,_,counts,ids=lib.read_affix_manager(B.game_mode())
+	local best
+	for slot=0,5 do
+		local item=NPC.GetItemByIndex(hero,slot)
+		local idx=item and Entity.GetIndex(item)
+		for socket=0,(counts[idx] or 0)-1 do
+			local raw=aff[idx] and aff[idx][socket]
+			local id=ids[idx] and ids[idx][socket]
+			if id and lib.curse_id(raw) and not (buyer.cleanse_paid and buyer.cleanse_paid[id]) then
+				local priority=raw:find("item_gold_cost",1,true) and 5 or raw:find("move_speed",1,true) and 4
+					or raw:find("max_health",1,true) and 3 or raw:find("all_stats",1,true) and 2 or 1
+				if not best or priority>best.priority then
+					best={idx=idx,slot=slot,socket=socket,raw=raw,id=id,priority=priority}
+				end
+			end
+		end
+	end
+	return best
+end
+
+function B.cleanse_step(job,t)
+	local p=job.cleanse
+	local hero=Heroes.GetLocal()
+	local item=hero and NPC.GetItemByIndex(hero,p.slot)
+	local function finish(reason)
+		if grid_open() then B.schedule_close_grid(t,0.10) end
+		buyer.tool_job=nil
+		Log.Write(string.format("[Build] Очиститель #%s · слот %d, гнездо %d · %s",p.id,p.slot+1,p.socket+1,reason))
+	end
+	if not item or Entity.GetIndex(item)~=p.idx or not scope.ui.cleanse:Get() then return finish("предмет или настройка изменились") end
+	local lib=B.AUG or use("assets.dc_augments")
+	local aff,slotted,counts,ids=lib.read_affix_manager(B.game_mode())
+	if not counts[p.idx] or p.socket>=counts[p.idx] then return end
+	local raw=aff[p.idx] and aff[p.idx][p.socket]
+	local id=ids[p.idx] and ids[p.idx][p.socket]
+	if job.clicked and not id and not slotted[p.id] then
+		B.socket_changed_at,B.sockets_full_sig=t,nil
+		return finish("проклятие снято")
+	end
+	if id~=p.id or (raw and raw~="" and raw~=p.raw) then return finish("гнездо изменилось") end
+	if job.clicked or raw~=p.raw or not lib.curse_id(raw) or not grid_open() or t-job.started<0.35 then return end
+	local view=B.read_grid(true)
+	for _,cell in ipairs(view and view.cells or {}) do
+		if cell.slot==p.slot then
+			for _,sock in ipairs(cell.sockets or {}) do
+				if sock.index==p.socket and not sock.empty and (not sock.rarity or sock.rarity<0)
+					and sock.panel and sock.panel:IsValid() then
+					local ok,result=pcall(Engine.RunScript,B.CLICK_TOOL_JS,sock.panel)
+					if ok and result~=false then job.clicked,job.clicked_at=true,t end
+					return
+				end
+			end
+		end
+	end
+end
+
 function B.eval_socket_tool(tool_name, price, prof, v, state)
+	if tool_name==B.CLEANSER then
+		local p=B.cleanse_target()
+		if not p or not price or price<=0 then return 0 end
+		return (B.is_final_shop() and price+1350 or 1050)+p.priority*100
+	end
 	if tool_name ~= "item_dark_carnival_socket_tool_upgrade"
 		and tool_name ~= "item_dark_carnival_socket_tool_duplicate" then
 		return 0
@@ -669,6 +738,7 @@ function B.tool_step()
 	end
 	if t < (job.next or 0) then return end
 	job.next = t + 0.25
+	if job.cleanse then return B.cleanse_step(job,t) end
 
 	if job.extract_slot~=nil then
 		if not B.extract_step(job,t) then
@@ -728,7 +798,8 @@ function B.tool_step()
 	end
 	local ok_v, val = pcall(target.sock.panel.IsValid, target.sock.panel)
 	if ok_v and val then
-		if not pcall(Engine.RunScript, B.CLICK_SOCKET_JS, target.sock.panel) then return end
+		local ok,result=pcall(Engine.RunScript,B.CLICK_TOOL_JS,target.sock.panel)
+		if not ok or result==false then return end
 		job.clicked = true
 		job.clicked_at = t
 		job.target_ab = target.ability

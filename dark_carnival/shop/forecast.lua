@@ -163,9 +163,34 @@ end
 ui.kunkka_sabre=option(P.group(P.tricks,"Item tricks"),"Kunkka Echo Sabre","Кунка · Сабля с зарядом",
 	"Сохраняет Echo Sabre под +1 заряд. Блокирует Гарпун и Dragon Lance. С Fishing Pole ищет Penta-Edged Sword.",
 	"Keep Echo Sabre for +1 charge. Skip Harpoon and Dragon Lance. Seek Penta-Edged Sword with Fishing Pole.")
-ui.free_search=option(search,"Free rolls only","Искать только за 0 золота",
-	"При включённом обновлении ассортимента ищет цели сборки. Останавливается на платной кнопке. До 6 бесплатных обновлений за раунд.",
-	"With Auto-Reroll enabled, search for build targets. Stop at any paid roll. Up to 6 free rolls per round.")
+local previous=option(search,"Free rolls only","Только бесплатно","","")
+previous:Visible(false)
+local rolls=ui.auto_reroll:Gear("Reroll Settings")
+ui.roll_payment=rolls:Find("Roll payment") or rolls:Combo("Roll payment",P.is_ru and
+	{"Только бесплатно","Платно только в финале","Бесплатно и за золото"} or
+	{"Free only","Paid only in final shop","Free and paid"},previous:Get() and 0 or 2)
+ui.roll_payment:ForceLocalization(tr("Способ обновления","Roll payment"))
+ui.roll_payment:ToolTip(tr("Бесплатные замены доступны во всех режимах. До 6 за раунд. В финале платные замены ограничены 25% начального баланса и 2 400 золота.",
+	"All modes allow up to six free rolls each round. Final paid rolls are capped at 25% of opening gold and 2,400 gold."))
+ui.roll_priority=rolls:Find("Roll priority") or rolls:Combo("Roll priority",P.is_ru and
+	{"После всех покупок","Сначала предметы сборки","Сначала поиск основы"} or
+	{"After all purchases","Build items first","Search for core first"},1)
+ui.roll_priority:ForceLocalization(tr("Когда начинать поиск","When to start rolling"))
+ui.roll_priority:ToolTip(tr("Средний режим откладывает второстепенные покупки, последний ещё и обычные примочки. Жизни, ручные закрепы, очиститель и доступные улучшения сохраняют приоритет.",
+	"Build first defers secondary purchases. Core first also defers ordinary scrolls. Keep lives, manual pins, cleansers and affordable upgrades."))
+ui.roll_round=rolls:Find("First roll round") or rolls:Slider("First roll round",1,13,1,"%d")
+ui.roll_round:ForceLocalization(tr("С какого этапа","First round"))
+ui.roll_gold=rolls:Find("Minimum roll balance") or rolls:Slider("Minimum roll balance",0,12000,0,"%d")
+ui.roll_gold:ForceLocalization(tr("Минимум золота для старта","Minimum balance to start"))
+ui.roll_reserve=rolls:Find("Gold after paid roll") or rolls:Slider("Gold after paid roll",0,8000,1000,"%d")
+ui.roll_reserve:ForceLocalization(tr("Оставлять на закупку","Keep for purchases"))
+local function refresh_rolls()
+	local payment=ui.roll_payment:Get()
+	ui.roll_reserve:Visible(payment~=0)
+	if (payment==0)~=previous:Get() then previous:Set(payment==0) end
+end
+ui.roll_payment:SetCallback(refresh_rolls)
+refresh_rolls()
 P.link(search,"Go to rerolls","\u{f021}",tr("Настроить обновление товаров","Configure auto-reroll"),P.group(P.shop,"Auto-Buy"))
 function B.kunkka_sabre()
 	return ui.kunkka_sabre:Get() and scope.hero_key():gsub("_dc$","")=="kunkka"
@@ -179,6 +204,7 @@ function B.wanted(id)
 	end
 	return false
 end
+scope.use("assets.dc_augments").is_equipment=function(name) return B.is_cap_item(name) end
 scope.use("assets.dc_augments").sabre_enabled=function()
 	return B.kunkka_sabre() and not B.excluded("item_echo_sabre")
 end
@@ -392,7 +418,8 @@ local function show_plan(job)
 	show(3,p and string.format("%.0f / %.0f · %s",job.money,p.cost or 0,P.is_ru and reasons[why] or reason(why or "core")))
 	local targets,seen={},{}
 	local function add(id)
-		if id and id~=goal and not seen[id] and #targets<3 and ((job.state.counts or {})[id] or 0)==0 and not B.is_banned_item(id,c.view) and not B.route_skip({item=id})
+		if id and id~=goal and not seen[id] and #targets<3 and ((job.state.counts or {})[id] or 0)==0 and not B.is_banned_item(id,c.view) and B.plan_allows(c,{item=id},job.state.counts)
+			and not B.plan_covered(c,{item=id},job.state.counts) and not B.route_blocked(c,{item=id},job.state.counts)
 			and not B.conflicting_boot(id,job.state.counts) then
 			targets[#targets+1]=id;seen[id]=true
 		end

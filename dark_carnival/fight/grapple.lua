@@ -52,9 +52,6 @@ function G.busy(hero,t)
 	return true
 end
 
-local function tree_live(tree)
-	return tree and Entity.IsEntity(tree) and (not Tree or not Tree.IsActive or Tree.IsActive(tree))
-end
 local function unit_live(hero,unit)
 	local fight=scope.use("assets.dc_fight")
 	return fight.live_target(hero,unit) and Entity.GetTeamNum(hero)~=Entity.GetTeamNum(unit)
@@ -68,7 +65,7 @@ local function send(hero,t,b,tag)
 	local charges=Ability.GetCurrentCharges and Ability.GetCurrentCharges(b.ab)
 	local ok,sent
 	if b.tree then
-		if not tree_live(b.target) then return false end
+		if not nav.tree_active(b.target) then return false end
 		local player=Players.GetLocal()
 		if not player then return false end
 		ok,sent=pcall(Player.PrepareUnitOrders,player,Enum.UnitOrder.DOTA_UNIT_ORDER_CAST_TARGET_TREE or 7,
@@ -167,9 +164,9 @@ local function plan(hero,pos,t,a,claw,opts,best)
 		if safe(hero,pos,t,b,opts) then best=b end
 	end
 	local mask=Ability.GetTargetType and Ability.GetTargetType(a)
-	if Trees and Trees.InRadius and (not mask or mask==0 or (mask & 64)~=0) then
-		for _,tree in ipairs(Trees.InRadius(pos,range,true) or {}) do
-			if tree_live(tree) then consider(tree,Entity.GetAbsOrigin(tree),true) end
+	if not mask or mask==0 or (mask & 64)~=0 then
+		for _,tree in ipairs(nav.nearby_trees(pos,range)) do
+			consider(tree.unit,tree.pos,true)
 		end
 	end
 	if not goal and not claw then

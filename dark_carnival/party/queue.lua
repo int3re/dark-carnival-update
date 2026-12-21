@@ -639,7 +639,7 @@ end
 function tg.OnFrame()
 	if not ui.network:Get() then return end
 	local t = os.clock()
-	if ui.bug_key and ui.bug_key.IsPressed and ui.bug_key:IsPressed() then
+	if ui.bug_key and ui.bug_key.IsPressed and ui.bug_key:IsPressed() and not shared.input_captured() then
 		send_bug_report("keybind")
 	end
 	-- Delayed post-game dashboard reader (after disconnect, DotaDashboard shows the Dark Carnival summary screen!)

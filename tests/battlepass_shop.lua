@@ -90,7 +90,91 @@ return function(s,B,hero,sh,reset,ability,snapshot)
         assert(money==job.left and money==sim.money)
         return job.picked[1],sim
     end
+    local function boot_cards(h,r,mode,why)
+        local b=r.boot
+        local first,part
+        if b=="item_berserkers_sabatons" then first,part="item_phase_boots","item_armlet"
+        elseif b=="item_guardian_greaves" then first,part="item_arcane_boots","item_mekansm"
+        elseif b=="item_treads_of_ermacor" then first,part="item_power_treads","item_dc_vambrace"
+        elseif b=="item_dc_boots_of_bearing" then first,part="item_dc_tranquil_boots","item_ancient_janggo"
+        elseif b=="item_dc_force_boots" then first,part="item_boots","item_force_staff"
+        else return end
+        local c,st=start(h,r,mode,7,{first})
+        c.income,c.boss=1800,true
+        st.money=300
+        local o=card(part,st,c,1)
+        assert(B.priority_part(c,o)==b and B.saving_value(o,c,300),why..part)
+        local shop,by=s.shop,s.buyer
+        local offers,counts,state,prev=shop.offers,shop.counts,shop.state,shop.strategy
+        local send,final,next_at,tries=B.send_lock_item,B.is_final_shop,by.pin_next,by.pin_tries
+        local enabled=s.ui.auto_pin:Get()
+        s.ui.auto_pin:Set(true)
+        B.is_final_shop=function() return false end
+        by.pin_next,by.pin_tries=0,{}
+        shop.offers,shop.counts,shop.state,shop.strategy={o},st.counts,st,c
+        B.send_lock_item=function(slot,id,want) return want and slot==1 and id==part end
+        assert(B.manage_pins(300) and o.pinned,why.."lost "..part.." "..tostring(o.defer))
+        B.send_lock_item,B.is_final_shop,by.pin_next,by.pin_tries=send,final,next_at,tries
+        shop.offers,shop.counts,shop.state,shop.strategy=offers,counts,state,prev
+        s.ui.auto_pin:Set(enabled)
+        st.money=4800
+        local upgrade=card(part,st,c)
+        assert(pick(c,st,{upgrade})==upgrade,why.."missed "..part)
+        local finished,bag=start(h,r,mode,9,{b})
+        assert(not B.boot_step(finished,upgrade,bag.counts),why.."completed boots")
+        if not finished.six.required[part] then
+            assert(not pick(finished,bag,{card(part,bag,finished)}),why.."bought "..part.." twice")
+        end
+    end
+    local function route_cards(h,r,mode,why)
+        local c,st=start(h,r,mode,7)
+        local p=c.six
+        assert(p.route==r,why.."unexpected path "..p.route.skill)
+        if p.meta.item_satanic==2 and p.meta.item_vladmir then
+            local both,inv=start(h,r,mode,8,{"item_greater_crit"})
+            local first,second=card("item_satanic",inv,both,1),card("item_vladmir",inv,both,2)
+            local got,sim=pick(both,inv,{first,second})
+            assert(got and not (sim.counts.item_vladmir and sim.counts.item_satanic),why.."bought both")
+            assert(B.pin_group(both,first.item)=="lifesteal" and B.pin_group(both,second.item)=="lifesteal")
+            local with_aura,bag=start(h,r,mode,8,{"item_vladmir","item_greater_crit"})
+            local sat=card("item_satanic",bag,with_aura)
+            assert(not with_aura.six.meta.item_satanic and not pick(with_aura,bag,{sat}),why.."duplicate Satanic")
+            assert(not B.can_reserve_part(sat,{sat},false,with_aura,bag.counts) and not B.late_mask(with_aura,sat,1830),why.."late mask")
+            local with_sat,gear=start(h,r,mode,8,{"item_satanic"})
+            assert(not with_sat.six.meta.item_ristuls_devotion and not with_sat.six.meta.item_vladmir,why.."duplicate aura")
+            local v=card("item_vladmir",gear,with_sat)
+            assert(not pick(with_sat,gear,{v}) and not B.sustain_conflict(c,v,{item_lifesteal=1}),why.."loose mask")
+            assert(not B.plan_allows(c,v,gear.counts) and not B.plan_allows(c,sat,bag.counts),why.."simulated purchase")
+        end
+        local function open_part(held,part)
+            if not (p.meta[held]==2 and p.meta[part]) then return end
+            local nextc,bag=start(h,r,mode,9,{held})
+            local o=card(part,bag,nextc)
+            if nextc.six.required[part] then
+                assert(pick(nextc,bag,{o})==o,why.."still need "..part.." after "..held)
+                assert(B.plan_keep(nextc,part,{[held]=1,[part]=1}),why.."sold useful part")
+            else
+                assert(not pick(nextc,bag,{o}),why.."unused "..part.." after "..held)
+            end
+        end
+        open_part("item_dc_ballista","item_dragon_lance")
+        open_part("item_hydras_breath","item_dragon_lance")
+        open_part("item_octarine_core","item_soul_booster")
+        open_part("item_bloodstone","item_soul_booster")
+        open_part("item_kaya_and_sange","item_kaya")
+        open_part("item_wind_waker","item_cyclone")
+        open_part("item_dc_spell_prism","item_dc_quickening_charm")
+        open_part("item_watchers_gaze","item_desolator")
+        if p.meta.item_dc_apex or p.meta.item_mask_of_madness==2 then
+            local item=p.meta.item_dc_apex and "item_dc_vambrace" or "item_mask_of_madness"
+            local nextc,bag=start(h,r,mode,8,{item})
+            local o=card(r.boot,bag,nextc)
+            assert(pick(nextc,bag,{o})==o,why.."boot conflict "..item)
+            if item=="item_dc_vambrace" then open_part(r.boot,item) end
+        end
+    end
     local heroes,count,offers,parts,starts,mixed=0,0,0,0,0,0
+    local profiles={}
     local function check(h,expected,mode,seeded)
         local seed=seeded and expected or nil
         local c,st=start(h,seed,mode,7)
@@ -99,7 +183,16 @@ return function(s,B,hero,sh,reset,ability,snapshot)
         local why=h.."/"..expected.skill.."/"..mode.." "
         -- A later feed can share its lead souvenir between different builds.
         if not fresh or not seed then assert(r==expected,why..r.skill) end
-        assert(p.flexible and #p.slots==6,why)
+        assert(p.flexible and #p.slots>=4 and #p.slots<=6,why)
+        for _,row in ipairs(p.slots) do
+            assert((row.id==r.boot or c.prof.bias.meta_index[row.id]) and row.reason~="fallback",why..row.id)
+        end
+        if #p.slots<6 then
+            for id,grade in pairs(p.meta) do
+                if grade==2 then assert(p.by[id] or p.path[id],why.."unfilled "..id) end
+            end
+        end
+        if seeded then profiles[r]=true end
         local list={table.unpack(r.items)}
         list[#list+1]=r.boot
         local first,affordable
@@ -135,14 +228,13 @@ return function(s,B,hero,sh,reset,ability,snapshot)
         assert(got and got.kind==nil and got.cost<=st.money and p.meta[got.item]==2,why..wanted.item)
         assert(B.same_count(sim.counts,got.item)>0 and B.same_count(st.counts,got.item)==0,why.."simulation")
         mixed=mixed+1
-        if fresh then return end
         st.money=13500
         for id,grade in pairs(p.meta) do
             local row=s.ITEM_DATA[id]
             if grade==1 and row.parts and #row.parts>0 then
                 local o=card(id,st,c)
                 local chosen=pick(c,st,{o})
-                if id=="item_yasha" and (h=="oracle" or h=="techies") then
+                if id=="item_yasha" and h=="oracle" then
                     assert(not chosen,why.."speculative Yasha")
                     local fin,bag=start(h,seed,mode,11,{"item_kaya_and_sange"})
                     local yasha=card(id,bag,fin)
@@ -163,7 +255,7 @@ return function(s,B,hero,sh,reset,ability,snapshot)
                 starts=starts+1
             end
         end
-        if p.meta.item_satanic==2 then
+        if not fresh and p.meta.item_satanic==2 then
             local late,bag2=start(h,seed,mode,11,{"item_greater_crit","item_power_treads"})
             local mask=card("item_satanic",bag2,late)
             assert(pick(late,bag2,{mask})==mask,why.."physical core")
@@ -177,7 +269,14 @@ return function(s,B,hero,sh,reset,ability,snapshot)
         count=count+#paths
         for mode=0,1 do
             check(h,paths[1],mode,false)
-            for _,r in ipairs(paths) do check(h,r,mode,true) end
+            for _,r in ipairs(paths) do
+                check(h,r,mode,true)
+                if profiles[r] then
+                    local why=h.."/"..r.skill.."/"..mode.." "
+                    boot_cards(h,r,mode,why)
+                    route_cards(h,r,mode,why)
+                end
+            end
         end
     end
     if not fresh then
@@ -201,7 +300,11 @@ return function(s,B,hero,sh,reset,ability,snapshot)
             assert(B.pick_meta("largo",{held=held,affixes={id}}).prefix==id)
         end
     end
+    local selected=0
+    for _ in pairs(profiles) do selected=selected+1 end
     assert(heroes==31 and count==117 and mixed==296)
+    if not fresh then assert(selected==count) end
+    io.stdout:write(string.format("4.1.13: %d/%d paths, boot pins, shared parts and exclusive purchases OK\n",selected,count))
     reset()
     hero.abilities=oldskills
     s.ui.build_mode:Set(oldmode)

@@ -13,6 +13,7 @@ local LEVEL_GOLD = {[1] = 260, [2] = 500, [3] = 820, [4] = 1180, [5] = 1600, [6]
 -- Permanent slotless LTO souvenirs scale across the entire run without using an inventory slot!
 local TIER_GOLD = {S = 4400, A = 3400, B = 2500, C = 1900, D = 750}
 local TOOL_GOLD = {
+	item_dark_carnival_socket_tool_cleanse = 1000,
 	item_dark_carnival_socket_tool_upgrade = 700, item_dark_carnival_socket_tool_duplicate = 900,
 	item_dark_carnival_socket_tool_extract = 150,
 }
@@ -295,11 +296,16 @@ function B.recipe_token(id)
 		if part:find("^item_recipe_") then return part end
 	end
 end
-function B.sword_covered(id,counts)
+function B.sword_covered(id,counts,plan)
 	if not id or not counts then return false end
 	local key=base_item(id)
 	if swords[key] then
-		return B.same_count(counts,key)>0 or B.has_finished_parent_of(key,counts)~=nil
+		if B.same_count(counts,key)>0 then return true end
+		-- The Kaya consumed by K&S cannot also build Wand of the Brine.
+		if key=="item_kaya" and plan and plan.parents and plan.parents[key]
+			and plan.parents[key].item_wand_of_the_brine and B.same_count(counts,"item_wand_of_the_brine")==0
+			and B.open_component(plan,key,counts) then return false end
+		return B.has_finished_parent_of(key,counts)~=nil
 	end
 	for _,recipe in ipairs(trident_pairs) do
 		if recipe[1]==key then
@@ -882,6 +888,7 @@ function B.build_mult(name, v, counts, free_slots, surv_owned, prof, fallback_co
 	-- Never buy a duplicate non-stacking base item (e.g. a second Dragon Lance after already owning Hydra's Breath!)
 	-- UNLESS we already hold the OTHER major sibling of a different unowned parent (e.g. Enchanted Quiver -> Ballista)!
 	local dup_fin = B.has_finished_parent_of(name, counts)
+	if dup_fin and B.open_component(plan,name,counts) then dup_fin=nil end
 	if dup_fin and not is_upgrade then
 		local has_other_sib = (pair_parent ~= nil and pair_sib_bm ~= nil and not B.same_item(pair_parent, dup_fin))
 		if not has_other_sib then
@@ -923,13 +930,15 @@ function B.build_mult(name, v, counts, free_slots, surv_owned, prof, fallback_co
 	-- Reject dead-end boot-only siblings that belong to a DIFFERENT boot branch or conflicting Phase sub-branch!
 	local boot_branch = B.owned_boot_branch(counts)
 	local phase_sub = B.phase_sub_branch(counts)
-	if B.is_wrong_boot_sibling(name, boot_branch, counts) and not (standalone_mask and boot_branch~="phase") then
+	local for_apex=name=="item_dc_vambrace" and plan and plan.meta.item_dc_apex==2
+		and B.open_component(plan,name,counts)
+	if B.is_wrong_boot_sibling(name, boot_branch, counts) and not (standalone_mask and boot_branch~="phase") and not for_apex then
 		return 0.30, "wrong_boot_part", false
 	end
 	if d and d.boots and best_boot_c <= 550 and c >= 900 and counts then
 		local has_drums = B.same_count(counts, "item_ancient_janggo") > 0
 		local has_mek = B.same_count(counts, "item_mekansm") > 0
-		local has_vam = B.same_count(counts, "item_dc_vambrace") > 0
+		local has_vam = B.same_count(counts, "item_dc_vambrace") > 0 and not (plan and plan.meta.item_dc_apex==2)
 		if has_drums and name ~= "item_tranquil_boots" and name ~= "item_dc_tranquil_boots"
 			and name ~= "item_boots_of_bearing" and name ~= "item_dc_boots_of_bearing" then
 			return 0.45, "boot_vs_drums", false
@@ -937,7 +946,7 @@ function B.build_mult(name, v, counts, free_slots, surv_owned, prof, fallback_co
 			return 0.48, "boot_vs_mek", false
 		elseif has_vam and name ~= "item_power_treads" and name ~= "item_treads_of_ermacor" then
 			return 0.48, "boot_vs_vam", false
-		elseif phase_sub == "slippers" and name ~= "item_phase_boots" and name ~= "item_slippers_of_the_abyss" then
+		elseif phase_sub == "slippers" and not (plan and plan.meta.item_mask_of_madness==2) and name ~= "item_phase_boots" and name ~= "item_slippers_of_the_abyss" then
 			return 0.46, "boot_vs_mom", false
 		elseif phase_sub == "sabatons" and name ~= "item_phase_boots" and name ~= "item_berserkers_sabatons" then
 			return 0.46, "boot_vs_armlet", false
@@ -1286,7 +1295,15 @@ function B.build_mult(name, v, counts, free_slots, surv_owned, prof, fallback_co
 		mult, tag, is_core = B.team_aura_adjust(name, mult, tag, is_core, parent, prof, counts)
 	end
 	-- Diff 3+ EHP checkpoint: require >=1 survival/sustain slot by round 4-5 (+0.30 boost when 0 owned)
-	if B.ehp_survival_boost then
+	-- A loose Sange for a late caster pair is not an emergency core.
+	-- Keep it eligible when there is no better offer, especially with Kaya.
+	local side_sange = name=="item_sange" and parent=="item_kaya_and_sange" and grade==1
+		and plan.route and prof.bias and prof.bias.meta_index and (prof.bias.meta_index.item_kaya_and_sange or 0)>3
+		and not plan.meta.item_dc_trident and not plan.meta.item_sange_and_yasha
+		and B.same_count(counts,"item_kaya")==0 and not B.wanted(name)
+	if side_sange then
+		mult,tag,is_core=math.min(mult,1.0),"part->kaya_and_sange/optional",false
+	elseif B.ehp_survival_boost then
 		mult, tag = B.ehp_survival_boost(name, mult, tag, surv_owned)
 	end
 	-- Dynamic run synergy: gently reinforce dc-build-brain items matching collected souvenirs & augments
@@ -1655,6 +1672,7 @@ end
 -- Equipped (0..5) and backpack (6..8) slots and their build-adjusted worth
 -- Consumables / non-equipment items excluded from the max-items cap (default 7 across slots 0..8)
 B.CAP_EXEMPT = {
+	item_dark_carnival_socket_tool_cleanse = true,
 	item_dark_carnival_health_potion = true,
 	item_dark_carnival_mana_potion = true,
 	item_dark_carnival_goblins_greed_bag_of_gold = true,
