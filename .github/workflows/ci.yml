@@ -107,5 +107,7 @@ jobs:
             echo "Release already exists. Keeping its assets."
             exit 0
           fi
+          # Keep the download URL in the README and Discord independent of the version.
+          cp "$file" Dark-Carnival.zip
           gh release create "$TAG" --verify-tag --title "Балаган Безумия · Curtain Call $version" \
-            --notes-file release.md "$file" "$file.sha256"
+            --notes-file release.md "$file" "$file.sha256" Dark-Carnival.zip

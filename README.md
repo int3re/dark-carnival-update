@@ -1,4 +1,4 @@
-![Балаган Безумия · Dota 2](docs/assets/curtain-call.webp)
+![Балаган Безумия — Axe, Sniper, Crystal Maiden и Invoker у входа в Балаган](docs/assets/curtain-call.webp)
 
 <p align="center">
   <strong>Балаган Безумия · Dota 2</strong> · Curtain Call для Umbrella<br>
@@ -6,7 +6,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/int3re/dark-carnival-update/releases/download/dark-carnival-v4.1.13/Dark-Carnival-4.1.13.zip"><strong>↓ Скачать ZIP · 4.1.13</strong></a>
+  <a href="https://github.com/int3re/dark-carnival-update/releases/latest/download/Dark-Carnival.zip"><strong>↓ Скачать актуальный ZIP</strong></a>
   &nbsp; · &nbsp; <a href="#установка">Установка</a>
   &nbsp; · &nbsp; <a href="docs/Dark%20Carnival.md">Руководство</a>
   &nbsp; · &nbsp; <a href="https://github.com/int3re/dark-carnival-update/releases/latest">Последний релиз</a>
@@ -25,7 +25,7 @@
 
 ## Установка
 
-1. Скачайте `Dark-Carnival-<версия>.zip` из [последнего релиза](https://github.com/int3re/dark-carnival-update/releases/latest) и распакуйте архив.
+1. Скачайте [Dark-Carnival.zip](https://github.com/int3re/dark-carnival-update/releases/latest/download/Dark-Carnival.zip) и распакуйте архив. В [релизе](https://github.com/int3re/dark-carnival-update/releases/latest) тот же архив доступен с номером версии в названии и контрольной суммой SHA-256.
 2. Из папки `scripts` в архиве скопируйте **файл `dark_carnival.lua` и всю папку `dark_carnival/`** в `scripts` вашей установки Umbrella. При ручном обновлении замените оба элемента.
 3. В главном меню игры выполните **Reload ScriptSystem**. Откройте **Miscellaneous → Other → Dark Carnival**. Так называется раздел скрипта в меню Umbrella.
 
