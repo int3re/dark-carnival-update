@@ -764,6 +764,10 @@ end
 function selfplay.OnEntityHurt(data)
 	fight.kunkka_damage(data)
 	if not data or not data.target or not Entity.IsEntity(data.target) or type(data.damage)~="number" or data.damage<=0 then return end
+	if run._is_legion and Entity.IsNPC(data.target) and NPC.IsHero(data.target)
+		and data.source and Entity.IsEntity(data.source) and not Entity.IsSameTeam(data.source,data.target) then
+		fight.press_hit(data.target,now(),data.damage)
+	end
 	local hidx = run._hero_idx
 	if not hidx or Entity.GetIndex(data.target) ~= hidx then return end
 	if data.source and Entity.IsEntity(data.source) and Entity.IsNPC(data.source) then

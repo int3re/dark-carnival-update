@@ -181,8 +181,8 @@ do
 	local fight_gear = ui.fight:Gear("Combat Settings")
 	ui.formation = switch(fight_gear, "Arena Tactics", true, "\u{f132}",
 		PAGES.is_ru and "Командная тактика" or "Arena Tactics",
-		PAGES.is_ru and "Танки держат арену Legion Commander и приоритет капитанов. Дальники держат дистанцию. Выход и уклонение важнее."
-			or "Tanks hold the allied arena and focus captains. Ranged heroes keep their distance. Exits and dodges take priority.")
+		PAGES.is_ru and "Держаться в союзных аренах Марса и Легионки, пока можно атаковать или враг успевает подойти. Выход и уклонение важнее."
+			or "Fight in allied Mars and Legion arenas while enemies are in reach or closing in time. Exits and dodges take priority.")
 	ui.level = switch(fight_gear, "Level Spells", true, "\u{f062}", S.level, S.level_tip)
 	ui.spotlight = switch(fight_gear, "Boss Spotlight", true, "\u{f185}", S.spotlight, S.spotlight_tip)
 	ui.save_coffins = switch(fight_gear, "Cogliacci: Save Ally Coffins", true, "\u{f21e}",

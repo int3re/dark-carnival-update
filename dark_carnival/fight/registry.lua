@@ -59,7 +59,7 @@ function hb.reset()
 	hb.aw_escape,hb.aw_flux_at,hb.aw_trace_t={},nil,nil
 	fight.aw_rune_spawn_t,fight.aw_drop=nil,nil
 	fight.aw_field = nil
-	fight.lc_arena = nil
+	fight.lc_arena, fight.mars_arena, fight.press_hits = nil, nil, nil
 	hb.summon_micro_t = -99
 	hb.summon_target = {}
 	hb.troll_hatchet_t = -99

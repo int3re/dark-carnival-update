@@ -2165,7 +2165,7 @@ end
 -- When the same saved card is already pinned, spending on a useful part
 -- reduces the balance due by exactly the same amount. Leave room to combine.
 function B.pinned_start(o,money,cost,cur_cap,free)
-	if not o or B.route_blocked(shop.strategy,o,shop.counts,true) or not B.allow_partial_aura(o,money) or not o.pinned or o.aug_fit=="curse" or o.defer or not o.item or not o.parts or #o.parts<2
+	if not o or B.route_blocked(shop.strategy,o,shop.counts,true) or not B.allow_partial_aura(o,money,shop.strategy) or not o.pinned or o.aug_fit=="curse" or o.defer or not o.item or not o.parts or #o.parts<2
 		or (cost or 0)<=money or money<math.max(420,cost*0.36) or (cur_cap or 6)>3 or (free or 0)<3
 		or B.NEVER_BUY[o.item] or B.purchase_block(o.item) or not B.slots_can_fit(o) then return false end
 	local pt=B.next_unowned_part(o,nil,money)
@@ -2204,7 +2204,7 @@ function B.pick_partial_craft(money)
 	local active_started, active_next_need = nil, 0
 	if not final_s then
 		for _, o in ipairs(shop.offers or {}) do
-			if not o.defer and B.plan_allows(shop.strategy,o) and o.item and o.parts and not B.purchase_block(o.item) and B.allow_partial_aura(o,money) and not already_owned(o) then
+			if not o.defer and B.plan_allows(shop.strategy,o) and o.item and o.parts and not B.purchase_block(o.item) and B.allow_partial_aura(o,money,shop.strategy) and not already_owned(o) then
 				local _, or_n, miss_n = B.card_part_counts(o)
 				local is_st = (or_n > 0) or (buyer.crafted_items and buyer.crafted_items[o.item] == true)
 				if miss_n > 0 and (is_st or o.pinned or (st_item ~= nil and o.item == st_item)) then
@@ -2229,7 +2229,7 @@ function B.pick_partial_craft(money)
 	local best_offer, best_part, best_score
 	for _, o in ipairs(shop.offers or {}) do
 		local k = (o.item or "?") .. ":" .. tostring(o.slot or 0)
-		if not o.defer and o.parts and #o.parts>=2 and o.slot~=nil and B.partial_useful(shop.strategy,o,money,final_s) and B.can_reserve_part(o,shop.offers,final_s) and not buyer.skip[k] and not B.purchase_block(o.item) and B.allow_partial_aura(o,money) and not already_owned(o) then
+		if not o.defer and o.parts and #o.parts>=2 and o.slot~=nil and B.partial_useful(shop.strategy,o,money,final_s) and B.can_reserve_part(o,shop.offers,final_s) and not buyer.skip[k] and not B.purchase_block(o.item) and B.allow_partial_aura(o,money,shop.strategy) and not already_owned(o) then
 			local owned_n, owned_real, _, non_rec_miss = B.card_part_counts(o)
 			local is_curse_noncore = (o.aug_fit == "curse") and not o.is_core
 			local is_save_card = (st_item ~= nil and o.item == st_item) or (active_started ~= nil and o.item == active_started.item)
@@ -4325,7 +4325,7 @@ local function send_purchase(pick, way, money, forced_part)
 	if B.route_blocked(shop.strategy,pick,shop.counts,pick.kind=="part" or (forced_part and pick.cost and shop.money and pick.cost>shop.money)) then return false end
 	-- A teammate may have completed the aura since the cards were scored.
 	local blocked=B.purchase_block(pick.item,true) or (forced_part and B.purchase_block(forced_part.item,true))
-	if not blocked and pick.kind=="part" and not B.allow_partial_aura(pick,shop.money) then return false end
+	if not blocked and pick.kind=="part" and not B.allow_partial_aura(pick,shop.money,shop.strategy) then return false end
 	if blocked then
 		if blocked=="ally_aura" then Log.Write("[Build] Покупка отменена, аура уже у союзника: "..tostring(pick.item)) end
 		return false
@@ -4519,29 +4519,74 @@ local function pick_key(pick)
 end
 
 -- Respect the player's choice even when the ordinary build score is low.
-function B.manual_choice(money,final_s)
+function B.manual_choice(money,final_s,review)
 	if not ui.manual_pin:Get() then return end
 	local c=shop.strategy
-	if c and c.six and c.six.flexible then
-		-- Manual pins remain protected by manage_pins. Leave purchases to
-		-- the scored plan and the pinned-card fallback after that plan.
-		return
-	end
-	local save
+	local flexible=c and c.six and c.six.flexible
+	local save,partial
 	for _,o in ipairs(shop.offers or {}) do
-		if B.keep_pin(o) and not B.sword_covered(o.item,shop.counts,shop.strategy and shop.strategy.six) and not buyer.skip[pick_key(o)] and not B.NEVER_BUY[o.item]
-			and not B.purchase_block(o.item) and not already_owned(o)
+		if B.keep_pin(o) and not B.sword_covered(o.item,shop.counts,c and c.six) and not buyer.skip[pick_key(o)]
+			and not B.NEVER_BUY[o.item] and not B.purchase_block(o.item) and not already_owned(o)
 			and B.all_parts_buyable(o) and B.slots_can_fit(o) then
 			local owned=math.max(B.card_part_counts(o),B.effective_owned_parts(o,shop.counts))
 			local pair=B.owned_pair_upgrade(o.item,shop.counts or {},shop.view)~=nil
 			local cost=math.max(o.cost or 0,o.parts_sum or 0)
 			if cost>0 and B.cap_allows(o.item,owned,shop.state,o.is_core,cost,pair,true,shop.view) then
 				if cost<=money then return o end
-				if not final_s then save=save or o end
+				if not final_s then
+					if not flexible and not review then
+						save=save or o
+					elseif not partial and B.allow_partial_aura(o,money,c) then
+						-- An explicit pin opts this one card into the build. Never
+						-- copy its override to the other offers or reserve all cash.
+						local pt=B.next_unowned_part(o,nil,money,c)
+						if pt and not pt.recipe and pt.item and not B.purchase_block(pt.item)
+							and not buyer.skip[pick_key(o)..":p"..tostring(pt.index)] then
+							partial={}
+							for k,v in pairs(o) do partial[k]=v end
+							partial.kind,partial.parent_item,partial.part_item="part",o.item,pt.item
+							partial.parent_cost,partial.cost,partial.parts=cost,pt.price,{pt}
+						end
+					end
+				end
 			end
 		end
 	end
-	return nil,save
+	return partial,save
+end
+
+-- A player can reopen a finished shop and pin a card after auto-buy
+-- stopped. Only service explicit pins here. Never restart sales, rolls,
+-- life purchases or the normal plan, and never close the player's panel.
+function B.review_manual(money,t)
+	if not ui.manual_pin:Get() or not money or money<=0 or buyer.active or buyer.gold
+		or buyer.socket or buyer.tool_job or buyer.reroll_wait or buyer.life_job then return false end
+	local pending=buyer.review_order
+	if pending then
+		local card=B.find_offer(pending.slot,pending.item)
+		if card and B.keep_pin(card) then
+			local owned=B.card_part_counts(card)
+			-- A gold change alone does not confirm the component. Require
+			-- the shop to acknowledge a new row before a second hammer.
+			if owned<=pending.owned or money>pending.gold-pending.price+2 then return true end
+			-- A confirmed first hammer must not suppress the second one
+			-- just because both rows have the same item name.
+			if pending.part then buyer.bought_at[pending.part]=nil end
+		end
+		buyer.review_order=nil
+	end
+	local pick=B.manual_choice(money,B.is_final_shop(),true)
+	if not pick then return false end
+	local part=B.next_unowned_part(pick,nil,money)
+	if not part or not part.price or part.price<=0 or part.price>money then return false end
+	local sent,_,mode=send_purchase(pick,1,money,part)
+	if sent then
+		local card=B.find_offer(pick.slot,pick.item) or pick
+		buyer.review_order={slot=pick.slot,item=pick.item,part=part.item,owned=B.card_part_counts(card),gold=money,price=part.price}
+		Log.Write(string.format("[Build] Ручной закреп %s, покупаю %s за %d",pick.item,tostring(part.item),part.price))
+		shop.next=t+0.38
+	end
+	return sent or mode=="wait_lock"
 end
 
 -- Keep the airlock and the Panorama buyer on the same visit, including
@@ -4997,7 +5042,7 @@ local function auto_buy()
 			act.last_part_idx = nil
 		end
 		if covered(offer) or not B.plan_allows(shop.strategy,offer,shop.counts)
-			or (act.partial and not B.partial_useful(shop.strategy,offer,money,B.is_final_shop())) then
+			or (act.partial and not act.manual_pin and not B.partial_useful(shop.strategy,offer,money,B.is_final_shop())) then
 			buyer.active,buyer.plan_logged,buyer.next=nil,false,t+0.12
 			return
 		end

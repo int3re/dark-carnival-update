@@ -1453,9 +1453,8 @@ local function spot_cost(x, y, units, margin, focus, range, want, now_t)
 			c = c - 0.55
 		end
 	end
-	-- Legion Commander Gladiators, Unite! arena anchor: prefer standing & brawling inside our own arena
-	-- while it's active (huge bonus damage, armor & lifesteal inside the ring!)
-	local lca = fight.lc_arena
+	-- Only bias positions while a fight or intercept is possible inside.
+	local lca = run.guard_zone
 	if lca and t < (lca.until_t or 0) and c < 1.8 then
 		local ldx, ldy = x - lca.x, y - lca.y
 		local lr = math.max(120, (lca.r or 450) - 40)
@@ -2880,6 +2879,42 @@ function spot.can_interrupt_drain(hero,src,t)
 end
 use("assets.dc_hazard").can_interrupt_drain=spot.can_interrupt_drain
 
+-- A short melee approach is often faster than breaking a 650-unit link.
+-- Only this source is exempt from avoidance. Once backing out, finish the break.
+function spot.counter_siphon(hero,h,t)
+	local src=h.src_ent
+	if not hero or not run.on or not ui.enable:Get() or not ui.fight:Get() or run.in_airlock
+		or run.minigame or run.survive_boss or run.dialog or run.interaction or fight.brawl
+		or spot.active or shared.dc_spotlight_active or scope.backstage_open() or run.task=="to_exit"
+		or shared.player_driving(hero,t)
+		or t<(run.manual_until or 0) or t<(run.external_until or 0) or h.breaking
+		or NPC.IsRanged(hero) or not spot.frontline[hero_key(hero):gsub("_dc$","")]
+		or not src or not Entity.IsEntity(src) or Entity.IsSameTeam(hero,src) then return false end
+	local previous=run.siphon_lock
+	if previous and previous~=h and previous.src_ent~=src and use("assets.dc_hazard").is_active(previous) then return false end
+	local p,q=Entity.GetAbsOrigin(hero),Entity.GetAbsOrigin(src)
+	local dist=(q-p):Length2D()
+	local st=Enum.ModifierState.MODIFIER_STATE_DISARMED
+	if hp_frac(hero)<(h.counter_at and 0.42 or 0.59) or dist>(h.counter_at and 510 or 450)
+		or NPC.IsStunned(hero) or (st and NPC.HasState(hero,st))
+		or (NPC.IsVisible and not NPC.IsVisible(src))
+		or not fight.volley_target({npc=src,name=NPC.GetUnitName(src)},true) or not clear_line(p,q) then
+		h.breaking=true
+		return false
+	end
+	local reach=(NPC.GetAttackRange(hero) or 150)+(NPC.GetAttackRangeBonus(hero) or 0)
+		+(NPC.GetHullRadius(hero) or 24)+(NPC.GetHullRadius(src) or 24)
+	if dist<=reach or not h.closest or dist<h.closest-25 then
+		h.closest,h.progress_at=dist,t
+	elseif t-h.progress_at>0.65 then
+		h.breaking=true
+		return false
+	end
+	h.counter_at,run.siphon_lock=t,h
+	return true
+end
+use("assets.dc_hazard").counter_siphon=spot.counter_siphon
+
 function spot.drain_target(hero,units,t)
 	for _,u in ipairs(units) do
 		if u.boss_state and u.boss_state.life_drain and fight.can_strike(hero,u,0.12)
@@ -3625,25 +3660,57 @@ function scope.phase_targets(units,t)
 	return rest or units
 end
 
--- Arena kills have to happen inside the ring. Route before generic breakout,
--- side targets and team focus can turn the owner away from an active arena.
-function scope.legion_guard(hero,units,pos,t,hp,range,rooted)
+function scope.siphon_combat(hero,units,pos,t,range,rooted)
+	local h=run.siphon_lock
+	if not h or h.breaking or t<h.counter_at or t-h.counter_at>0.15 or t>h.t_exp
+		or not use("assets.dc_hazard").is_active(h) then run.siphon_lock=nil; return false end
+	if shared.dc_dodger_pending or t<(shared.dodge_until or 0) or spot.active or shared.dc_spotlight_active
+		or spot.point_hazard(pos.x,pos.y,t)>=0.8 or (shared.danger_at and shared.danger_at(pos.x,pos.y)>=0.8)
+		or not spot.counter_siphon(hero,h,t) then return false end
+	local victim
+	for _,u in ipairs(run.guard_zone and run.guard_zone.targets or units) do
+		if u.npc==h.src_ent and not u.no_basic_attack then victim=u; break end
+	end
+	if not victim then h.breaking=true; return false end
+	if run.guard_zone then run.priority=victim; return false end
+	run.focus,run.breakout,run.peel,run.flee_lock,run.body_jam=victim.npc,nil,nil,nil,nil
+	local swinging,ready=attack_clock(hero,t,pos.x,pos.y,range,attack_interval(hero))
+	if swinging or fight.busy(hero) then return true end
+	sustain(hero)
+	local hit=fight.can_strike(hero,victim,0)
+	set_task("fight","siphon")
+	if hit and ready and start_swing(hero,victim.npc,t,attack_point(hero),nil,false,true) then return true end
+	if fight_step(hero,units,false,true,{no_dash=true,trapped=rooted,kiting=false}) or hit or rooted then return true end
+	local dest=Vector(victim.x,victim.y,pos.z)
+	if spot.point_hazard(dest.x,dest.y,t)>=0.6 or (shared.danger_at and shared.danger_at(dest.x,dest.y)>=0.6) then
+		h.breaking=true
+		return false
+	end
+	if not scope.approaching(hero,dest,t) and not scope.combat_move_active(hero,run.last_move,dest,t) then
+		move_to(dest,false)
+	end
+	return true
+end
+
+-- Keep hits and movement inside the useful area, including after a dodge.
+function scope.arena_guard(hero,units,pos,t,hp,range,rooted)
 	local ring=run.guard_zone
-	if not ring or ring~=fight.lc_arena or ring.owner~=hero or not run.priority
+	if not ring or not run.priority or t>=ring.until_t
 		or spot.active or shared.dc_spotlight_active or shared.dc_dodger_pending
 		or t<(shared.dodge_until or 0) or run.survive_boss or hp<=0.3
 		or (hp<0.49 and burst_pressure(t,hp)) or spot.point_hazard(pos.x,pos.y,t)>=0.8
 		or (shared.danger_at and shared.danger_at(pos.x,pos.y)>=0.8) then return false end
 	local victim=run.priority
+	local label=ring.mars and "mars_arena" or "legion_arena"
 	local inside=ring.targets or {victim}
 	local distance=fight.dist(pos.x,pos.y,ring.x,ring.y)
 	local in_zone=distance<ring.r-25
 	local function hittable(u)
-		return fight.dist(pos.x,pos.y,u.x,u.y)<=range+(u.hull or 24)-5
-			and (not spot.is_stage_boss(u.npc,u.name) or boss_attack_safe(hero,u,pos,hp,false))
+		return fight.can_strike(hero,u,0)
+			and (not spot.is_stage_boss(u.npc,u.name) or boss_attack_safe(hero,u,pos,hp,NPC.IsRanged(hero)))
 			and clear_line(pos,Vector(u.x,u.y,pos.z))
 	end
-	local can_hit=in_zone and hittable(victim)
+	local can_hit=in_zone and not ring.wait_x and hittable(victim)
 	if in_zone and not can_hit then
 		for _,u in ipairs(inside) do
 			if hittable(u) then victim,can_hit=u,true; break end
@@ -3659,17 +3726,25 @@ function scope.legion_guard(hero,units,pos,t,hp,range,rooted)
 		and fight.can_strike(hero,victim,0.12) and spot.point_hazard(pos.x,pos.y,t)<0.25
 		and (not shared.danger_at or shared.danger_at(pos.x,pos.y)<=0.25)
 		and start_swing(hero,victim.npc,t,attack_point(hero),nil,false,true) then
-		set_task("fight","legion_arena")
+		set_task("fight",label)
 		return true
 	end
-	if fight_step(hero,inside,false,true,{no_dash=true,trapped=rooted,kiting=false}) then return true end
+	if in_zone and #inside>0 and fight_step(hero,inside,false,true,{no_dash=true,trapped=rooted,kiting=false}) then return true end
 	if can_hit then
-		set_task("fight","legion_arena")
+		set_task("fight",label)
 		if ready then start_swing(hero,victim.npc,t,attack_point(hero),inside) end
 		return true
 	end
 	if rooted then return true end
-	local dx,dy=victim.x-ring.x,victim.y-ring.y
+	if ring.wait_x and in_zone and fight.dist(pos.x,pos.y,ring.wait_x,ring.wait_y)<=math.max(100,range-15) then
+		if NPC.IsRunning(hero) and t>=(run.ring_stop or 0) then
+			order(ORDER.DOTA_UNIT_ORDER_HOLD_POSITION)
+			run.ring_stop=t+0.3
+		end
+		set_task("hold",label)
+		return true
+	end
+	local dx,dy=(ring.wait_x or victim.x)-ring.x,(ring.wait_y or victim.y)-ring.y
 	local f=math.min(1,(ring.r-92)/math.max(1,math.sqrt(dx*dx+dy*dy)))
 	for i=0,2 do
 		local scale=f*(1-i*0.5)
@@ -3677,7 +3752,7 @@ function scope.legion_guard(hero,units,pos,t,hp,range,rooted)
 		if (dest-pos):Length2D()>32 and spot.point_hazard(dest.x,dest.y,t)<0.6
 			and (not shared.danger_at or shared.danger_at(dest.x,dest.y)<0.6)
 			and clear_line(pos,dest) then
-			set_task("approach","legion_arena")
+			set_task("approach",label)
 			if not scope.approaching(hero,dest,t) and not scope.combat_move_active(hero,run.last_move,dest,t) then
 				move_to(dest,false)
 			end
@@ -3805,11 +3880,12 @@ function combat_step(hero, units, goal, pull, anchor, goal_final, exit_rush, doo
 		end
 	end
 	spot.formation_focus(hero, units, pos, hp, t, exit_rush or (goal and (pull or 0) >= 1.4))
-	if run.guard_zone and not (is_tethered or exit_rush or (door_left and door_left<3))
-		and scope.legion_guard(hero,units,pos,t,hp,range,is_rooted) then return true end
-	if run.guard_zone and not goal and (pos - run.guard_zone.center):Length2D() > run.guard_zone.radius - 115 then
-		goal, pull = run.guard_zone.center, 1.3
+	if not (is_tethered or exit_rush or (door_left and door_left<3)) then
+		if run.siphon_lock and scope.siphon_combat(hero,units,pos,t,range,is_rooted) then return true end
+		if run.guard_zone and scope.arena_guard(hero,units,pos,t,hp,range,is_rooted) then return true end
 	end
+	-- An unsafe ring must not pull the regular pathfinder back into the danger.
+	if run.guard_zone then run.guard_zone,run.priority=nil,nil end
 	run.cleave = hero_key(hero):find("kunkka", 1, true) and not exit_rush and not fight.brawl
 	local wave_ok=not (exit_rush or door_left or run.guard_zone or run.minigame or fight.brawl
 		or wants("DefeatBoss") or spot.active or shared.dc_spotlight_active or shared.dc_dodger_pending)
@@ -3850,7 +3926,7 @@ function combat_step(hero, units, goal, pull, anchor, goal_final, exit_rush, doo
 			and not (run.snap_physical and not run.priority.prio_destroy and not fight.elite(run.priority))
 			and not (run.cleave and fight.cleave_score(fight.tide_cone(hero,attack_point(hero)),units,target,hx,hy)>=8)
 			and not (not ranged and spot.finale(run.priority))
-			and (not run.guard_zone or run.guard_zone ~= fight.lc_arena) then
+			and not run.guard_zone then
 			local p = Vector(run.priority.x, run.priority.y, pos.z)
 			if clear_line(pos, p) and (not shared.danger_at or shared.danger_at(p.x, p.y) <= 0.25) then
 				target, goal, pull = nil, p, 1.1
@@ -4217,7 +4293,7 @@ function combat_step(hero, units, goal, pull, anchor, goal_final, exit_rush, doo
 	end
 	-- Mid-combat power rune pickup (especially Arc Warden's Summon Runes spawned right beside hero!)
 	-- When actively kiting close mobs, only grab a rune we're practically stepping over (<=210u) and never walk back into mobs!
-	if not (snap and (ready or volley)) and not door_left and not fight.ship_pending(hero,TAG) and not (run.guard_zone and run.guard_zone == fight.lc_arena) and not shield and not trapped and not exit_rush and hp > 0.30 and plates.grab_nearby_rune then
+	if not (snap and (ready or volley)) and not door_left and not fight.ship_pending(hero,TAG) and not run.guard_zone and not shield and not trapped and not exit_rush and hp > 0.30 and plates.grab_nearby_rune then
 		local recent_aw_rune = fight.aw_rune_spawn_t and (t - fight.aw_rune_spawn_t) >= 0 and (t - fight.aw_rune_spawn_t) < 7.0
 		local rune_r = kiting_now and (recent_aw_rune and 240 or 180) or (recent_aw_rune and 560 or 420)
 		local in_sp_r = spot.active and spot.best and ui.spotlight and ui.spotlight:Get()
@@ -4591,39 +4667,6 @@ function combat_step(hero, units, goal, pull, anchor, goal_final, exit_rush, doo
 			if not ready then return hold_in_range(hero,t) end
 			if start_swing(hero,boss_tgt.npc,t,point,units) then
 				set_task("boss")
-				return true
-			end
-		end
-	end
-	local ring = run.guard_zone
-	if ring and ring == fight.lc_arena and not evade and not pinched and here_haz < 0.8
-		and not (target and target.prio_destroy) and not is_tethered and not shared.dc_spotlight_active then
-		local d = fight.dist(hx, hy, ring.x, ring.y)
-		local victim = run.priority
-		-- Never issue a chasing attack across the boundary. Re-enter first after a dodge.
-		if d <= ring.r - 40 and victim and fight.dist(hx,hy,victim.x,victim.y) <= range + (victim.hull or 0)
-			and (not spot.is_stage_boss(victim.npc, victim.name) or boss_attack_safe(hero,victim,pos,hp,ranged))
-			and clear_line(pos, Vector(victim.x,victim.y,pos.z)) then
-			set_task("fight")
-			run.focus = victim.npc
-			if ready then start_swing(hero,victim.npc,t,point,units) end
-			return true
-		end
-		if not is_rooted then
-			local x, y = ring.x, ring.y
-			if victim and d < ring.r - 40 then
-				local dx, dy = victim.x - x, victim.y - y
-				local scale = math.min(1, (ring.r - 95) / math.max(1, math.sqrt(dx*dx+dy*dy)))
-				x, y = x + dx * scale, y + dy * scale
-			end
-			if fight.dist(hx,hy,x,y) > 45 and spot.point_hazard(x,y,t) < 0.8
-				and clear_line(pos, Vector(x,y,pos.z)) then return move(x,y,"approach") end
-			if not victim and d < ring.r - 80 then
-				if NPC.IsRunning(hero) and t >= (run.ring_stop or 0) then
-					order(ORDER.DOTA_UNIT_ORDER_HOLD_POSITION)
-					run.ring_stop = t + 0.3
-				end
-				set_task("hold")
 				return true
 			end
 		end

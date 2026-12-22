@@ -913,6 +913,8 @@ local function rebuild_dense(t)
 		end
 		if hz.t_exp and t >= hz.t_exp then
 			active[id] = nil
+		elseif (hz.siphon or hz.siphon_reach) and H.counter_siphon and H.counter_siphon(hero_ref,hz,t) then
+			-- Keep the caster and expiry live. Only this tether yields to a close counterattack.
 		elseif hz.pending_shrapnel or (hz.shrapnel_end and H.shrapnel_ground(hz,t)) then
 		elseif hz.label=="razor_plasmafield" and H.escape.shock_ring(active,hz,t) then
 			-- Keep the source for updates but expose one route and damage estimate.

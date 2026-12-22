@@ -686,6 +686,15 @@ local function stage_step(hero)
 	end
 	local roshan, roshan_pos, roshan_dist = plates.find_roshan(hero)
 	local roshan_live = roshan_pos ~= nil
+	-- Keep retrieval ahead of regroup/normal combat, including the
+	-- last few steps before the carrier modifier arrives.
+	if not (open or roshan_live or run.in_airlock or run.minigame or run.survive_boss or run.guard_zone
+		or fight.brawl or fight.lc_duel or spot.active or shared.dc_spotlight_active)
+		and ui.optional:Get() and wants("Survive")
+		and (not run.flee_lock or now()>=run.flee_lock.t) and scope.crystal_step(hero) then
+		run.team_goal=nil
+		return true
+	end
 	if not open then run.opt_open_since = nil end
 	-- If the backstage gate JUST opened while we're inches from finishing a crystal delivery or VIP crystal mine
 	-- (and R'shan isn't out), finish the last 2-6s of the objective instead of dragging the VIP off the crystal!
@@ -2700,6 +2709,9 @@ local function selfplay_on_update_body()
 	if run._dodger and run._dodger.running and (not hero or not Entity.IsAlive(hero)) then run._dodger.reset() end
 	if not hero then return end
 	local t = now()
+	if run.guard_zone and (t>=run.guard_zone.until_t or run.in_airlock or not Entity.IsAlive(hero)) then
+		run.guard_zone,run.priority=nil,nil
+	end
 	if fight.meteor_watch then fight.observe_meteor(hero,t,think_log) end
 	if (run.manual_until and t<run.manual_until) or shared.player_driving(hero,t) then
 		fight.void_phase=nil
@@ -3315,6 +3327,10 @@ function selfplay.OnPrepareUnitOrders(data)
 end
 
 function selfplay.OnUnitOrderAdded(data)
+	if data and data.order==ORDER.DOTA_UNIT_ORDER_CAST_POSITION and data.ability and data.npc
+		and data.position and not data.queue and run.on and in_mode() then
+		spot.observe_arena(data.npc,data.ability,data.position,now())
+	end
 	ext.manual_navigation(data,true)
 	ext.external_order(data)
 	if data and data.identifier == "dark_carnival_unicycle" and run.on and run._ui_en and not ui.native_games:Get()
@@ -3468,6 +3484,7 @@ function selfplay.OnGameEnd()
 	run._map_tree_chunks, run.tree_cache, run.gnav_fast, run.pickup_meta = nil, nil, nil, nil
 	run._unit_stat_c, run._obj_hud_next, run._obj_log_next, run._tlog, run._was_dc_dodge = nil, nil, nil, nil, nil
 	run.arena_check, run.guard_zone, run.arena, run.frontline, run.priority, run.ranged_focus = nil,nil,nil,nil,nil,nil
+	run.siphon_lock,run.arena_cast=nil,nil
 	if run.clear_hud_cache then run.clear_hud_cache() end
 	__reset_pchan()
 	run.on, run.armed = false, false
@@ -3491,7 +3508,8 @@ function selfplay.OnGameEnd()
 	run.next_think, run.next_ground, run.focus, run.last_shot = 0, 0, nil, nil
 	run.box_anchor, run.body_trapped_until, run.body_trapped_pos = nil, nil, nil
 	run._gs_val, run._gs_next = nil, nil
-	run.crystal_click_t, run.crystal_yield_until, run.had_crystal_at, run.crystal_wait = nil, nil, nil, nil
+	run.crystal_pick, run.crystal_yield_until, run.had_crystal_at, run.crystal_wait = nil, nil, nil, nil
+	run.crystal_lane, run.crystal_cast, run.crystal_budget = nil, nil, nil
 	run.boss_watch,run.boss_hopeless=nil,false
 	run.channel_wait, run.nav_stick, run.nav_far_log, run.skirt, run.door_hyst = nil, nil, nil, nil, nil
 	run.rush_commit_until, run.rush_blk_at, run.finale_commit_until = nil, nil, nil

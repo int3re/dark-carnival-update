@@ -20,7 +20,7 @@ function E.siphon(active,src,idx,p,t,hit)
 	h.t_exp=math.max(h.tick_until or 0,t+0.12)
 end
 
--- Keep ranged damage dealers just outside Kidnap reach when the spell
+-- Keep ranged damage dealers just outside Siphon reach when the spell
 -- is ready. This is positioning, not a confirmed projectile in coverage.
 function E.siphon_reach(active,hero,npc,idx,p,hpos,t)
 	local key="siphon_reach:"..idx

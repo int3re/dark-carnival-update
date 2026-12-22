@@ -277,45 +277,141 @@ end
 -- level, shrinks as health drops and scales dynamically with current Dark Carnival difficulty.
 -- Team movement is separate from the per-hero spell registry (hb.DISPATCH).
 spot.frontline = {axe=true, legion_commander=true, mars=true, shredder=true}
-function spot.arena(hero, t)
-	if run.arena_check and t < run.arena_check then return run.arena end
-	run.arena_check = t + 0.12
-	local team = Entity.GetTeamNum(hero)
-	for _, mate in ipairs(fight.heroes()) do
-		if Entity.IsAlive(mate) and Entity.GetTeamNum(mate) == team and not NPC.IsIllusion(mate)
-			and (NPC.GetUnitName(mate) or ""):find("legion_commander", 1, true)
-			and (NPC.HasModifier(mate, "modifier_legion_commander_gladiators_unite")
-				or NPC.HasModifier(mate, "modifier_dark_carnival_gladiators_unite")) then
-			if not run.arena or run.arena.owner ~= mate then
-				local ab = NPC.GetAbility(mate, "legion_commander_gladiators_unite")
-				local r = ab and Ability.GetLevelSpecialValueFor(ab, "radius") or 0
-				run.arena = {owner=mate, center=Entity.GetAbsOrigin(mate), radius=r > 150 and r or 700}
-			end
-			return run.arena
-		end
-	end
-	run.arena = nil
+local legion_buff="modifier_legion_commander_gladiators_unite"
+local mars_buff="modifier_mars_arena_of_blood_buff_dc"
+local function arena_buff(unit,mars)
+	if mars then return NPC.HasModifier(unit,mars_buff) end
+	return NPC.HasModifier(unit,legion_buff) or NPC.HasModifier(unit,"modifier_dark_carnival_gladiators_unite")
 end
 
--- The caster knows the actual point of the cast. An ally's current position is only a fallback.
-function spot.legion_focus(arena,units,pos,range)
-	local best,cost
-	local inside={}
-	for _,u in ipairs(units) do
-		if u.npc and u.visible~=false and not (u.decoy or u.attack_only or u.prio_destroy)
-			and Entity.IsEntity(u.npc) and Entity.IsAlive(u.npc) and (u.hp or 1)>0
-			and not NPC.HasState(u.npc,Enum.ModifierState.MODIFIER_STATE_INVULNERABLE)
-			and fight.dist(arena.x,arena.y,u.x,u.y)<=arena.r-8 then
-			inside[#inside+1]=u
-			local distance=fight.dist(pos.x,pos.y,u.x,u.y)
-			local walk=math.max(0,distance-(range or 160)-(u.hull or 24))
-			local hits=math.min(10,u.hits_to_kill or math.max(1,(u.hp or 1)/160))
-			local score=walk*1.35+distance*0.18+hits*68
-			if walk<1 then score=score-260 end
-			if arena.victim==u.npc then score=score-132 end
-			if hits<=1.15 then score=score-178 end
-			if not best or score<cost then best,cost=u,score end
+-- Keep the actual point target when the client reports an allied or manual cast.
+-- A queued/cancelled order alone does not confirm that an arena exists.
+function spot.observe_arena(unit,ab,pos,t)
+	if not Entity.IsAbility(ab) or not Entity.IsEntity(unit) then return end
+	local name=Ability.GetName(ab)
+	local mars=name=="mars_arena_of_blood_dc"
+	if not mars and name~="legion_commander_gladiators_unite" and name~="legion_commander_gladiators_unite_dc" then return end
+	local hero=Heroes.GetLocal()
+	if not hero or not Entity.IsSameTeam(hero,unit) or NPC.IsIllusion(unit) then return end
+	local r=value(ab,"radius",mars and 550 or 625)
+	local start=t+(Ability.GetCastPoint(ab) or 0)+(mars and value(ab,"formation_time",0.1) or 0)
+	run.arena_cast={owner=unit,mars=mars,x=pos.x,y=pos.y,center=Vector(pos.x,pos.y,pos.z or 0),
+		r=r,radius=r,started=t,ability=ab,verify_at=start+0.65,until_t=start+value(ab,"duration",mars and 5.5 or 12)}
+	run.arena_check=nil
+end
+
+local function live_ring(a,t)
+	return a and t<a.until_t and (not a.started or t>=a.started)
+		and (not a.verify_at or t<a.verify_at or (a.ability and Entity.IsAbility(a.ability)
+			and (Ability.GetCooldown(a.ability) or 0)>0) or arena_buff(a.owner,a.mars))
+end
+
+function spot.arena(hero,t)
+	local cast=run.arena_cast
+	if cast then
+		if not Entity.IsEntity(cast.owner) or not live_ring(cast,t) then run.arena_cast=nil
+		elseif arena_buff(hero,cast.mars) or arena_buff(cast.owner,cast.mars)
+			or (Entity.IsAbility(cast.ability) and (Ability.GetCooldown(cast.ability) or 0)>0) then return cast end
+	end
+	if run.arena_check and t<run.arena_check and t>=run.arena_check-0.12 then
+		if run.arena and t<run.arena.until_t then return run.arena end
+		return nil
+	end
+	run.arena_check=t+0.12
+	-- Without a reported cast, anchor on the first confirmed buff, never
+	-- move the estimated center with its owner or extend the timer each frame.
+	local function observe(mate,mars)
+		local on_hero=arena_buff(hero,mars)
+		if not (on_hero or arena_buff(mate,mars)) then return end
+		local prior=run.arena
+		if prior and prior.owner==mate and prior.mars==mars and t>=prior.started then
+			if t<prior.until_t then return prior end
+			return
 		end
+		local ab=NPC.GetAbility(mate,mars and "mars_arena_of_blood_dc" or "legion_commander_gladiators_unite")
+		local r=ab and value(ab,"radius",mars and 550 or 625) or (mars and 550 or 625)
+		local duration=ab and value(ab,"duration",mars and 5.5 or 12) or (mars and 5.5 or 12)
+		local anchor=on_hero and hero or mate
+		local p=Entity.GetAbsOrigin(anchor)
+		local expiry=t+duration
+		local mod=NPC.GetModifier(anchor,mars and mars_buff or legion_buff)
+		if not mars and not mod then mod=NPC.GetModifier(anchor,"modifier_dark_carnival_gladiators_unite") end
+		if mod and Modifier.GetDieTime then
+			local ok,die=pcall(Modifier.GetDieTime,mod)
+			-- Aura modifiers can last just a fraction of a second and refresh.
+			if ok and die and die>t+0.6 then expiry=math.min(expiry,die) end
+		end
+		return {owner=mate,mars=mars,center=Vector(p.x,p.y,p.z),x=p.x,y=p.y,r=r,
+			radius=r,started=t,until_t=expiry,estimated=true}
+	end
+	local found
+	for _,mate in ipairs(fight.heroes()) do
+		if Entity.IsAlive(mate) and Entity.IsSameTeam(hero,mate) and not NPC.IsIllusion(mate) then
+			local key=hero_key(mate):gsub("_dc$","")
+			if key=="mars" or key=="legion_commander" then
+				found=observe(mate,key=="mars")
+				if found then break end
+			end
+		end
+	end
+	run.arena=found
+	return found
+end
+
+-- First intersection with the playable disk, using measured velocity.
+-- A stationary ranged enemy outside the wall is not an incoming wave.
+local function incoming(a,u,dx,dy,left)
+	local vx,vy=u.vx or 0,u.vy or 0
+	local speed2=vx*vx+vy*vy
+	local toward=-(dx*vx+dy*vy)
+	if speed2<40^2 or toward<=0 then return end
+	local disc=toward^2-speed2*(dx*dx+dy*dy-(a.r-12)^2)
+	if disc<0 then return end
+	local eta=(toward-math.sqrt(disc))/speed2
+	if eta>=0 and eta+0.23<left then return eta,u.x+vx*eta,u.y+vy*eta end
+end
+
+function spot.arena_focus(arena,units,pos,range,t,hero)
+	local best,cost,arrival,wait,x,y
+	local inside={}
+	local left=arena.until_t-t
+	local speed=math.max(100,NPC.GetMoveSpeed(hero) or 300)
+	arena.wait_x,arena.wait_y=nil,nil
+	for _,u in ipairs(units) do
+		if not u.no_basic_attack and fight.volley_target(u,true) then
+			local dx,dy=u.x-arena.x,u.y-arena.y
+			local distance=fight.dist(pos.x,pos.y,u.x,u.y)
+			local reach=range+(u.hull or 24)
+			local walk=math.max(0,distance-reach)
+			if dx*dx+dy*dy<=(arena.r-8)^2 and (walk==0 or walk/speed+0.20<left) then
+				inside[#inside+1]=u
+				local hits=math.min(10,u.hits_to_kill or math.max(1,(u.hp or 1)/160))
+				local score=walk*1.35+distance*0.18+hits*68
+				if walk<1 then score=score-260 end
+				if arena.victim==u.npc then score=score-132 end
+				if hits<=1.15 then score=score-178 end
+				if not best or score<cost then best,cost=u,score end
+			elseif not best then
+				local eta,ix,iy=incoming(arena,u,dx,dy,left)
+				-- Mars can attack across the edge without walking out for a chase.
+				if arena.mars and walk/speed+0.20<left then
+					local radial=math.sqrt(dx*dx+dy*dy)
+					local edge=arena.r-92
+					local drift=math.max(0,dx*(u.vx or 0)+dy*(u.vy or 0))/math.max(1,radial)
+					if (walk==0 and fight.dist(pos.x,pos.y,arena.x,arena.y)<arena.r-25)
+						or radial+drift*(walk/speed+0.20)<=edge+reach-10 then
+						eta,ix,iy=0,u.x,u.y
+					end
+				end
+				if eta and (not wait or eta<wait) and fight.dist(pos.x,pos.y,ix,iy)<=reach+speed*(left-0.20) then
+					arrival,wait,x,y=u,eta,ix,iy
+				end
+			end
+		end
+	end
+	if not best and arrival then
+		best=arrival
+		if wait>0 then arena.wait_x,arena.wait_y=x,y else inside[1]=best end
 	end
 	arena.victim,arena.targets=best and best.npc,inside
 	return best
@@ -351,51 +447,43 @@ end
 
 function spot.formation_focus(hero, units, pos, hp, t, rush)
 	run.guard_zone, run.frontline, run.priority, run.ranged_focus = nil, false, nil, nil
-	local own = fight.lc_arena
-	if own and (t >= own.until_t or own.owner ~= hero or (own.started and t<own.started) or (own.verify_at and t >= own.verify_at and (not own.ability or not Entity.IsAbility(own.ability) or (Ability.GetCooldown(own.ability) or 0) <= 0)
-		and not NPC.HasModifier(hero, "modifier_legion_commander_gladiators_unite"))) then
-		fight.lc_arena, own = nil, nil
-	end
-	if rush or hp < (own and 0.30 or 0.40) or fight.brawl or spot.active or run.in_airlock or backstage_open()
+	if fight.lc_arena and (fight.lc_arena.owner~=hero or not live_ring(fight.lc_arena,t)) then fight.lc_arena=nil end
+	if fight.mars_arena and (fight.mars_arena.owner~=hero or not live_ring(fight.mars_arena,t)) then fight.mars_arena=nil end
+	if rush or hp<=0.30 or fight.brawl or spot.active or run.in_airlock or backstage_open()
 		or (run.encounter or ""):find("^bonus_") then return end
-	local left = phase_left()
-	if left and left > 0 and left < (own and 3 or 8) then return end
-	if own and (pos - own.center):Length2D() <= own.radius + 620 then
-		run.priority = spot.legion_focus(own,units,pos,(NPC.GetAttackRange(hero) or 150)+(NPC.GetAttackRangeBonus(hero) or 0)+(NPC.GetHullRadius(hero) or 24))
-		local chase
-		if not run.priority then
-			for _,u in ipairs(units) do
-				if spot.finale(u) and u.visible~=false and not u.decoy and u.npc and Entity.IsAlive(u.npc)
-					and (u.hp or 0)>1 and not NPC.HasState(u.npc,Enum.ModifierState.MODIFIER_STATE_INVULNERABLE) then
-					chase=u
-					break
-				end
+	local left=phase_left()
+	if left and left>0 and left<3 then return end
+	local own=fight.lc_arena or fight.mars_arena
+	local formation=ui.formation:Get()
+	local arena=own or ((formation or (run.arena_cast and run.arena_cast.owner==hero)) and spot.arena(hero,t))
+	local key=hero_key(hero):gsub("_dc$","")
+	local front=spot.frontline[key]==true
+	if arena and (pos-arena.center):Length2D()<=arena.radius+(own and 620 or 320) then
+		local range=(NPC.GetAttackRange(hero) or 150)+(NPC.GetAttackRangeBonus(hero) or 0)+(NPC.GetHullRadius(hero) or 24)
+		local victim=spot.arena_focus(arena,units,pos,range,t,hero)
+		if victim then
+			run.priority,run.guard_zone,run.frontline=victim,arena,front
+			run.ranged_focus=not front and NPC.IsRanged(hero)
+			return
+		end
+		-- An empty ring with no timely intercept must not block a chase or exit.
+		for _,u in ipairs(units) do
+			if spot.finale(u) and (u.hp or 0)>1 and fight.volley_target(u,true) then
+				run.priority,run.frontline=u,front
+				return
 			end
 		end
-		if chase then
-			-- No kills left in this arena. Re-evaluate next tick if a victim returns.
-			run.priority,run.frontline=chase,true
-		else
-			run.guard_zone,run.frontline=own,true
-		end
-		return
 	end
-	if not ui.formation:Get() then return end
-	local key = hero_key(hero):gsub("_dc$", "")
-	run.frontline = spot.frontline[key] == true
-	run.ranged_focus = not run.frontline and NPC.IsRanged(hero)
-	if not run.frontline then return end
-	local arena = spot.arena(hero, t)
-	if arena and (pos - arena.center):Length2D() <= arena.radius + 320 then run.guard_zone = arena end
-	local best, distance
-	for _, u in ipairs(units) do
-		local d = fight.dist(pos.x, pos.y, u.x, u.y)
-		if d < 1450 and fight.elite(u) and (not distance or d < distance)
-			and (not run.guard_zone or fight.dist(arena.center.x, arena.center.y, u.x, u.y) <= arena.radius + 60) then
-			best, distance = u, d
-		end
+	if not formation or hp<0.40 or (left and left>0 and left<8) then return end
+	run.frontline=front
+	run.ranged_focus=not front and NPC.IsRanged(hero)
+	if not front then return end
+	local best,distance
+	for _,u in ipairs(units) do
+		local d=fight.dist(pos.x,pos.y,u.x,u.y)
+		if d<1450 and fight.elite(u) and (not distance or d<distance) then best,distance=u,d end
 	end
-	run.priority = best
+	run.priority=best
 end
 
 local function engage_limit(hero, hp)

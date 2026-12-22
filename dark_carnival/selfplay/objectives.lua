@@ -65,10 +65,52 @@ end
 -- Walk to an objective spot. With mobs about, fight the way there without kiting AFK outside capture rings.
 -- `opts.circle_hold`: capture point / defend ring / button pad mode — stays strictly inside `hold_r`
 -- while actively casting spells AND stepping/attacking mobs inside/near the ring!
+-- Route around a blocked lane without switching to an attack order.
+local function crystal_lane(pos,goal,d,units,t)
+	if d<360 or #units==0 then return goal end
+	local dx,dy=(goal.x-pos.x)/d,(goal.y-pos.y)/d
+	local straight,left,right=0,0,0
+	for _,u in ipairs(units) do
+		if u.visible~=false and not (u.decoy or u.prio_destroy) then
+			local x,y=u.x-pos.x+(u.vx or 0)*0.25,u.y-pos.y+(u.vy or 0)*0.25
+			local fwd,side=x*dx+y*dy,y*dx-x*dy
+			if fwd>0 and fwd<350 and math.abs(side)<340 then
+				if math.abs(side)<105 then straight=straight+1 end
+				if side>0 then left=left+1 else right=right+1 end
+			end
+		end
+	end
+	if straight==0 then return goal end
+	local sign=left<right and 1 or -1
+	if run.crystal_lane and run.crystal_lane.until_t>t then sign=run.crystal_lane.sign end
+	for _=1,2 do
+		local pt=Vector(pos.x+dx*245-dy*sign*190,pos.y+dy*245+dx*sign*190,pos.z)
+		if GridNav.IsTraversable(pt) and scope.clear_line(pos,pt) and spot.point_hazard(pt.x,pt.y,t)<0.25 then
+			run.crystal_lane={sign=sign,until_t=t+0.6}
+			return pt
+		end
+		sign=-sign
+	end
+	return goal
+end
+
 local function objective_walk(hero, obj_pt, close_enough, opts)
 	local pos = Entity.GetAbsOrigin(hero)
 	local d = (obj_pt - pos):Length2D()
 	local hp = hp_frac(hero)
+	if opts and opts.crystal then
+		set_task("optional","crystal")
+		local t=now()
+		local units=fight.enemies(hero,pos,900)
+		if ui.fight:Get() and #units>0 and d>330 and t>=(run.crystal_cast or 0)
+			and fight_step(hero,units,true,true,{kiting=true,no_dash=true,max_cp=0.25,exit_rush=true}) then
+			run.crystal_cast=t+0.55
+			run.last_move=nil
+			return
+		end
+		if d>close_enough then walk_to(crystal_lane(pos,obj_pt,d,units,t),false) end
+		return
+	end
 	if opts and opts.circle_hold then
 		local hold_r = opts.hold_r or close_enough or 165
 		local center_r = opts.center_r or math.min(85, hold_r * 0.55)
@@ -149,7 +191,7 @@ local function objective_walk(hero, obj_pt, close_enough, opts)
 		return
 	end
 
-	-- Standard smooth transit / anchor walk (used for VIP escort, crystal carry, outpost approach)
+	-- Standard smooth transit / anchor walk (used for VIP escort, outpost approach)
 	if ui.fight:Get() then
 		local scan_r = (opts and opts.fight_r) or 900
 		local units = fight.enemies(hero, pos, scan_r)
@@ -161,7 +203,6 @@ local function objective_walk(hero, obj_pt, close_enough, opts)
 			if opts and opts.smooth_walk and d > close_enough and hp >= min_sm_hp
 				and not fleeing_ow and crowd_ow <= engage_limit(hero, hp) * 0.95 then
 				-- Keep walking smoothly while tossing instant/fast spells instead of stopping every 50u!
-				if opts.crystal then set_task("optional","crystal") end
 				if fight_step(hero, units, true, true, {kiting = true, max_cp = (opts and opts.max_cp) or 0.18}) then return end
 				local blk = fight.nearest(pos.x, pos.y, units)
 				if blk and fight.dist(pos.x, pos.y, blk.x, blk.y) < 175 and stalled(pos, obj_pt, 1.5) then
@@ -179,7 +220,6 @@ local function objective_walk(hero, obj_pt, close_enough, opts)
 			return
 		end
 	end
-	if opts and opts.crystal then set_task("optional","crystal") end
 	if d > close_enough then
 		if d <= 145 then move_to(obj_pt, false) else walk_to(obj_pt, false) end
 	end
@@ -234,8 +274,8 @@ local function carrying_crystal(hero)
 end
 
 local function crystal_vip(hero)
-	local vip = closest(hero, alive_named(OPT .. "escort_vip"))
-		or closest(hero, alive_named(OPT .. "retrieval_vip"))
+	local vip = closest(hero, alive_named(OPT .. "retrieval_vip"))
+		or closest(hero, alive_named(OPT .. "escort_vip"))
 		or closest(hero, alive_named(OPT .. "defend_vip"))
 	if vip then return vip end
 	local hpos = Entity.GetAbsOrigin(hero)
@@ -376,6 +416,9 @@ function scope.crystal_route(pos,crystal,vip,exit,left,speed,hp,units,limit,rese
 			end
 		end
 	end
+	-- Healthy runners can bypass ordinary packs. Preserve the exit
+	-- budget above and still reject overwhelming packs and low-HP runs.
+	if hp>=0.65 and math.max(close,path)<=limit*2.7 then return true end
 	if close>limit*(hp<0.62 and 1.18 or 1.68) then return false,"crowd" end
 	if path>limit*(hp<0.62 and 0.93 or 1.37) then return false,"blocked" end
 	return true
@@ -743,6 +786,123 @@ function spot.guard_perimeter(hero, center, inner_r, outer_r, detail_tag)
 	return true
 end
 
+function scope.crystal_step(hero)
+	local pos=Entity.GetAbsOrigin(hero)
+	if scope.shared.dc_dodger_pending or now()<(scope.shared.dodge_until or 0) then return false end
+	-- Retrieval: carry a crystal to the VIP (sprint smoothly without stopping for mobs, and NEVER steal
+	-- a crystal back from a teammate who is already carrying it!).
+	if carrying_crystal(hero) then
+		if not optional_safe(hero) then return false end
+		run.crystal_pick=nil
+		run.had_crystal_at = now()
+		local vip = crystal_vip(hero)
+		if vip then
+			local vpos = Entity.GetAbsOrigin(vip)
+			local vd = (vpos - pos):Length2D()
+			if ui.items:Get() and vd > 260 then
+				local mana_now = NPC.GetMana(hero)
+				for _, spd_name in ipairs({"item_phase_boots", "item_dc_boots_of_bearing", "item_boots_of_bearing", "item_ancient_janggo", "item_dc_mistwoods_striders"}) do
+					local sb = NPC.GetItem(hero, spd_name, true)
+					if sb and not (Ability.IsPassive and Ability.IsPassive(sb)) and Ability.IsCastable(sb, mana_now) and not fight.item_buff_active(hero,sb) then
+						Ability.CastNoTarget(sb, false, false, true, TAG)
+						break
+					end
+				end
+			end
+			if vd > 190 then
+				objective_walk(hero,vpos,110,{crystal=true})
+			else
+				set_task("optional","crystal")
+				move_to(vpos,false)
+			end
+			return true
+		end
+		return false
+	end
+	if hp_frac(hero)<0.42 or backstage_open() or crystal_wait(now()) then return false end
+	local all_crystals = {}
+	for _, npc in ipairs(alive_named(OPT .. "retrieval_object")) do
+		if not NPC.HasModifier(npc, "modifier_dark_carnival_teleport_then_delete") then
+			all_crystals[#all_crystals + 1] = npc
+		end
+	end
+	if #all_crystals > 0 then
+		local t_cr = now()
+		if run.crystal_yield_until and run.crystal_yield_until > t_cr + 20 then run.crystal_yield_until = nil end
+		if run.had_crystal_at and run.had_crystal_at > t_cr + 10 then run.had_crystal_at = nil end
+		local carriers = ally_crystal_carriers(hero)
+		if run.had_crystal_at and t_cr - run.had_crystal_at < 6.0 and #carriers > 0 then
+			run.crystal_yield_until = t_cr + 6.5
+		end
+		local function crystal_taken_by_ally(npc)
+			local cp = Entity.GetAbsOrigin(npc)
+			for _, a in ipairs(carriers) do
+				if (Entity.GetAbsOrigin(a) - cp):Length2D() <= 280 then return true end
+			end
+			for _, m in ipairs(NPC.GetModifiers(npc) or {}) do
+				local mn = (Modifier.GetName(m) or ""):lower()
+				if mn:find("carrier", 1, true) or mn:find("carried", 1, true)
+					or mn:find("attached", 1, true) or mn:find("picked_up", 1, true) then
+					return true
+				end
+			end
+			return false
+		end
+		local free_crystals = {}
+		if #carriers < #all_crystals then
+			for _, npc in ipairs(all_crystals) do
+				if not crystal_taken_by_ally(npc) then
+					free_crystals[#free_crystals + 1] = npc
+				end
+			end
+		end
+		-- Never chase/steal a crystal while an ally already holds the only one or just took ours
+		if #free_crystals > 0 and (not run.crystal_yield_until or t_cr >= run.crystal_yield_until or #carriers == 0) then
+			local vip,exit=crystal_vip(hero),exit_spot(hero)
+			local dest=vip and Entity.GetAbsOrigin(vip)
+			local left,hp=phase_left(),hp_frac(hero)
+			local enemies=fight.enemies(hero,pos,1020)
+			local limit=engage_limit(hero,hp)
+			local speed,reserve=scope.crystal_budget(hero,t_cr,left,NPC.GetMoveSpeed(hero))
+			local reason
+			local crystal = closest(hero, free_crystals, function(npc)
+				-- If a teammate is already standing right on this crystal and we're far, let them pick it up if another exists
+				if #free_crystals > 1 and held(npc, 145, hero) and (Entity.GetAbsOrigin(npc) - pos):Length2D() > 240 then
+					return true
+				end
+				local ok,why=scope.crystal_route(pos,Entity.GetAbsOrigin(npc),dest,exit,left,speed,hp,enemies,limit,reserve)
+				if not ok and reason~="clock" then reason=why end
+				return not ok
+			end)
+			if not crystal and reason then return scope.pause_crystal(t_cr,reason,speed) end
+			if crystal then
+				run.crystal_budget.cap=nil
+				local crp = Entity.GetAbsOrigin(crystal)
+				local crd = (crp - pos):Length2D()
+				if crd > 320 then
+					objective_walk(hero,crp,155,{crystal=true})
+				else
+					set_task("optional","crystal")
+					local prev=run.crystal_pick
+					if not prev or prev.npc~=crystal or t_cr>=prev.retry then
+						-- Only the carrier modifier confirms pickup. If the direct
+						-- interaction stalled, close the gap and retry at short range.
+						if prev and prev.npc==crystal and prev.direct and crd>90 and crd>=prev.dist-35 then
+							move_to(crp,false)
+							run.crystal_pick={npc=crystal,retry=t_cr+0.38}
+						else
+							talk_to(crystal)
+							run.crystal_pick={npc=crystal,retry=t_cr+0.95,direct=true,dist=crd}
+						end
+					end
+				end
+				return true
+			end
+		end
+	end
+	return false
+end
+
 local function optional_step(hero)
 	local pos = Entity.GetAbsOrigin(hero)
 	local inv_state = Enum.ModifierState and Enum.ModifierState.MODIFIER_STATE_INVULNERABLE or 8
@@ -857,108 +1017,7 @@ local function optional_step(hero)
 			return scope.interact.begin(hero, free, "outpost")
 		end
 	end
-	-- Retrieval: carry a crystal to the VIP (sprint smoothly without stopping for mobs, and NEVER steal
-	-- a crystal back from a teammate who is already carrying it!).
-	if carrying_crystal(hero) then
-		run.had_crystal_at = now()
-		local vip = crystal_vip(hero)
-		if vip then
-			local vpos = Entity.GetAbsOrigin(vip)
-			local vd = (vpos - pos):Length2D()
-			if ui.items:Get() and vd > 260 then
-				local mana_now = NPC.GetMana(hero)
-				for _, spd_name in ipairs({"item_phase_boots", "item_dc_boots_of_bearing", "item_boots_of_bearing", "item_ancient_janggo", "item_dc_mistwoods_striders"}) do
-					local sb = NPC.GetItem(hero, spd_name, true)
-					if sb and not (Ability.IsPassive and Ability.IsPassive(sb)) and Ability.IsCastable(sb, mana_now) and not fight.item_buff_active(hero,sb) then
-						Ability.CastNoTarget(sb, false, false, true, TAG)
-						break
-					end
-				end
-			end
-			if vd > 190 then
-				objective_walk(hero,vpos,110,{crystal=true,smooth_walk=true,min_smooth_hp=0.24,max_cp=0.06,pull=2.2})
-			else
-				set_task("optional","crystal")
-				move_to(vpos,false)
-			end
-			return true
-		end
-		return false
-	end
-	local all_crystals = {}
-	for _, npc in ipairs(alive_named(OPT .. "retrieval_object")) do
-		if not NPC.HasModifier(npc, "modifier_dark_carnival_teleport_then_delete") then
-			all_crystals[#all_crystals + 1] = npc
-		end
-	end
-	if #all_crystals > 0 then
-		local t_cr = now()
-		if run.crystal_click_t and run.crystal_click_t > t_cr + 10 then run.crystal_click_t = 0 end
-		if run.crystal_yield_until and run.crystal_yield_until > t_cr + 20 then run.crystal_yield_until = nil end
-		if run.had_crystal_at and run.had_crystal_at > t_cr + 10 then run.had_crystal_at = nil end
-		local carriers = ally_crystal_carriers(hero)
-		if run.had_crystal_at and t_cr - run.had_crystal_at < 6.0 and #carriers > 0 then
-			run.crystal_yield_until = t_cr + 6.5
-		end
-		local function crystal_taken_by_ally(npc)
-			local cp = Entity.GetAbsOrigin(npc)
-			for _, a in ipairs(carriers) do
-				if (Entity.GetAbsOrigin(a) - cp):Length2D() <= 280 then return true end
-			end
-			for _, m in ipairs(NPC.GetModifiers(npc) or {}) do
-				local mn = (Modifier.GetName(m) or ""):lower()
-				if mn:find("carrier", 1, true) or mn:find("carried", 1, true)
-					or mn:find("attached", 1, true) or mn:find("picked_up", 1, true) then
-					return true
-				end
-			end
-			return false
-		end
-		local free_crystals = {}
-		if #carriers < #all_crystals then
-			for _, npc in ipairs(all_crystals) do
-				if not crystal_taken_by_ally(npc) then
-					free_crystals[#free_crystals + 1] = npc
-				end
-			end
-		end
-		-- Never chase/steal a crystal while an ally already holds the only one or just took ours
-		if #free_crystals > 0 and (not run.crystal_yield_until or t_cr >= run.crystal_yield_until or #carriers == 0) then
-			if crystal_wait(t_cr) then return false end
-			local vip,exit=crystal_vip(hero),exit_spot(hero)
-			local dest=vip and Entity.GetAbsOrigin(vip)
-			local left,hp=phase_left(),hp_frac(hero)
-			local enemies=fight.enemies(hero,pos,1020)
-			local limit=engage_limit(hero,hp)
-			local speed,reserve=scope.crystal_budget(hero,t_cr,left,NPC.GetMoveSpeed(hero))
-			local reason
-			local crystal = closest(hero, free_crystals, function(npc)
-				-- If a teammate is already standing right on this crystal and we're far, let them pick it up if another exists
-				if #free_crystals > 1 and held(npc, 145, hero) and (Entity.GetAbsOrigin(npc) - pos):Length2D() > 240 then
-					return true
-				end
-				local ok,why=scope.crystal_route(pos,Entity.GetAbsOrigin(npc),dest,exit,left,speed,hp,enemies,limit,reserve)
-				if not ok and reason~="clock" then reason=why end
-				return not ok
-			end)
-			if not crystal and reason then return scope.pause_crystal(t_cr,reason,speed) end
-			if crystal then
-				run.crystal_budget.cap=nil
-				local crp = Entity.GetAbsOrigin(crystal)
-				local crd = (crp - pos):Length2D()
-				if crd > 210 then
-					objective_walk(hero,crp,155,{crystal=true,smooth_walk=true,min_smooth_hp=0.30,max_cp=0.08,pull=1.95})
-				else
-					set_task("optional","crystal")
-					if t_cr>=(run.crystal_click_t or 0) then
-						run.crystal_click_t=t_cr+0.75
-						talk_to(crystal)
-					end
-				end
-				return true
-			end
-		end
-	end
+	if scope.crystal_step(hero) then return true end
 	-- Press: deterministic 1-hero-per-button party pairing (never double-stacks while another button is empty;
 	-- extra bots guard the perimeter and instantly take over if a holder steps off or drops low HP!)
 	local buttons = alive_named(OPT .. "press_button")

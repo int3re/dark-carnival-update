@@ -176,6 +176,19 @@ function fight.press_target(pta,unit)
 	return 0
 end
 
+-- Compare recent damage and hit frequency, including ranged attacks.
+function fight.press_hit(unit,t,amount)
+	local recent=fight.press_hits or {}
+	fight.press_hits=recent
+	local id=Entity.GetIndex(unit)
+	local p=recent[id]
+	if not p or p.unit~=unit or t<p.at or t-p.at>1.25 or t-p.start>1.5 then
+		p={unit=unit,start=t,n=0,damage=0}
+		recent[id]=p
+	end
+	p.at,p.n,p.damage=t,p.n+1,p.damage+amount
+end
+
 -- Strong dispel takes priority over routine regeneration. Never chase an ally to cast.
 function fight.legion_rescue(hero, ctx, allow_fn, frontline, barrier_cost)
 	local pta = hb.find_ab(hero, press_names, allow_fn)
@@ -183,7 +196,8 @@ function fight.legion_rescue(hero, ctx, allow_fn, frontline, barrier_cost)
 	local hx, hy = origin(hero)
 	local range = hb.ab_range(hero, pta, 700)
 	local team = Entity.GetTeamNum(hero)
-	local best, score, urgent
+	local best, score, urgent, info
+	local t=GameRules.GetGameTime()
 	local pyre=fight.has_relic(hero,"pyrebrand") and not ctx.exit_rush and not ctx.dodge_pending
 	local function consider(mate)
 		if not Entity.IsAlive(mate) or Entity.IsDormant(mate) or Entity.GetTeamNum(mate) ~= team
@@ -193,31 +207,46 @@ function fight.legion_rescue(hero, ctx, allow_fn, frontline, barrier_cost)
 		local hp = Entity.GetHealth(mate) / math.max(1, Entity.GetMaxHealth(mate))
 		local cc = fight.press_target(pta,mate)
 		if not cc then return end
-		local pressure = ctx.units and hb.enemies_in(ctx.units,x,y,420) or 0
-		local burn=0
-		if pyre and ctx.units then
-			local contact=hb.enemies_in(ctx.units,x,y,600)
-			if contact>=2 or (contact==1 and ctx.focus and (ctx.focus.big or stage_boss(ctx.focus))
-				and dist(x,y,ctx.focus.x,ctx.focus.y)<=600) then
-				local regen=math.max(0,NPC.GetHealthRegen and NPC.GetHealthRegen(mate) or 0)
-				burn=(regen+0.01*Entity.GetMaxHealth(mate))*math.min(6,contact)
+		local recent=fight.press_hits and fight.press_hits[Entity.GetIndex(mate)]
+		if recent and (recent.unit~=mate or t<recent.at or t-recent.at>1.25) then recent=nil end
+		local hits=recent and recent.n or 0
+		local loss=recent and recent.damage/math.max(1,Entity.GetMaxHealth(mate)) or 0
+		local contact,close,boss=0,0,false
+		for _,u in ipairs(ctx.units or {}) do
+			if u.visible~=false and not (u.decoy or u.prio_destroy) and (u.hp or 1)>0 then
+				local d2=(x-u.x)^2+(y-u.y)^2
+				if d2<=600^2 then
+					contact=contact+1
+					if d2<=320^2 then close=close+1 end
+					if u.big or (u.npc and stage_boss(u)) then boss=true end
+				end
 			end
 		end
-		-- Start regeneration before the next melee exchange. A dispel or a
-		-- wounded ally still outranks this early cast, including with Pyrebrand.
-		local early=frontline and mate==hero and hp>0.65 and hp<=0.82 and fight.can_heal(hero)
-		if cc==0 and hp>0.65 then
-			if not early and (burn==0 or (ctx.mana or 1)<0.28) then return end
-			if barrier_cost and fight.order_mana(hero,ctx)<barrier_cost+(Ability.GetManaCost(pta) or 0) then return end
+		local engaged=hits>0 or (contact>0 and NPC.IsAttacking(mate))
+		local early=frontline and mate==hero and hp>0.65 and hp<=0.82
+		local heal=hp<=0.65 or early or (hp<=0.86 and engaged)
+		local burn=pyre and engaged and (boss or (contact>=3 and (close>=2 or hits>=2)))
+		if cc==0 then
+			if not fight.can_heal(mate) or not (heal or burn) then return end
+			if hp>0.65 then
+				if not heal and (ctx.mana or 1)<0.28 then return end
+				if barrier_cost and fight.order_mana(hero,ctx)<barrier_cost+(Ability.GetManaCost(pta) or 0) then return end
+			end
 		end
-		local rank = cc * 2 + (hp <= 0.25 and 3 or 0) + 1 - hp + math.min(pressure,3)*0.04
-		if hp>0.65 and cc==0 then rank=early and 0.30 or 0.28*burn/(burn+80) end
-		if not best or rank > score then best, score, urgent = mate, rank, cc > 0 or hp <= 0.25 end
+		local pressure=math.min(4,hits)*0.12+math.min(0.5,loss)*1.6+math.min(4,close)*0.055
+		local rank=cc*5+(hp<=0.25 and 4 or 0)+(1-hp)+pressure
+		if cc==0 and not heal then rank=rank*0.25-1 end
+		if burn then rank=rank+math.min(6,contact)*0.025 end
+		if not best or rank>score then
+			best,score,urgent=mate,rank,cc>0 or hp<=0.25
+			info={hp=hp,hits=hits,cc=cc,contact=contact,burn=burn}
+		end
 	end
 	consider(hero)
 	for _, mate in ipairs(fight.heroes()) do if mate ~= hero then consider(mate) end end
 	if not best or (not urgent and ctx.max_cast_point and (Ability.GetCastPoint(pta, false) or 0) > ctx.max_cast_point) then return false end
-	if best==hero and frontline and not urgent and ctx.hp>0.65 then ctx.aim_log=" press=frontline" end
+	ctx.aim_log=string.format(" press=%s target_hp=%.0f%% hits=%d cc=%d near=%d pyre=%s",
+		NPC.GetUnitName(best),info.hp*100,info.hits,info.cc,info.contact,tostring(info.burn))
 	local beh = hb.ab_beh(pta)
 	if has(beh, B_POINT) and not has(beh, B_UNIT) then
 		local x, y = origin(best)

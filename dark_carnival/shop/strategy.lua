@@ -820,9 +820,13 @@ local function refresh_shop(need_plan)
 end
 
 function B.review_shop_pins()
-	local enabled=selfplay_on() and ui.auto_pin:Get() and not B.is_final_shop()
-	if not refresh_shop(enabled) or not enabled then return end
+	local enabled=selfplay_on()
+	local manage=enabled and ui.auto_pin:Get() and not B.is_final_shop()
+	local manual=enabled and ui.manual_pin:Get()
+	if not refresh_shop(manage or manual) or not (manage or manual) then return end
 	if not shop.strategy or not shop.money or shop.money<0 then return end
+	if manual and B.review_manual(shop.money,os.clock()) then return end
+	if not manage then return end
 	buyer.review_seen=buyer.review_seen or {}
 	B.manage_pins(shop.money,nil,buyer.review_seen)
 end
@@ -1014,7 +1018,7 @@ function build.OnUpdate()
 			B.reroll_visit(B.current_round(),Heroes.GetLocal(),GameRules.GetGameTime())
 			buyer.reroll_wait,buyer.reroll_blocked,buyer.rechecked=nil,false,nil
 			buyer.pin_tries, buyer.pin_next, buyer.last_mode, buyer.part_pin = {}, 0, nil, nil
-			buyer.review_seen=nil
+			buyer.review_seen,buyer.review_order=nil,nil
 			buyer.last_life_filled = 0
 			B._life_visit_id, B._life_visit_floor = scope.dialog.opened, 0
 			B._life_probe_key, B._life_probe_val, B._life_probe_ready_at, B._life_log_sig = nil, nil, 0, nil
@@ -1100,7 +1104,7 @@ function build.OnGameEnd()
 	B.bad_affix_fails, B.perm_bad_affixes, B.need_hud_loose_click, B.hud_loose_next = {}, {}, nil, 0
 	B.bad_sock_slots, B.sock_slot_fails = {}, {}
 	B.shop_done_at = nil
-	buyer.review_seen=nil
+	buyer.review_seen,buyer.review_order=nil,nil
 	B.shard_bought_at = nil
 	B._life_log_sig, B._life_log_t = nil, nil
 	B._in_mode_t, B._recover_next, B._upd_next, B._find_next = nil, nil, nil, nil

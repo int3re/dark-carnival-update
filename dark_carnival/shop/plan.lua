@@ -626,7 +626,7 @@ function B.plan_shop(options, money, state, prof, job)
 	local allow_synth_parts = part_slots_free > 0 and ((not final_s) or active_slots_free > 0)
 	for _, o in ipairs(options) do
 		local mask=active_slots_free>0 and o.kind==nil and (o.cost or 0)>money and B.late_mask(ctx,o,money,state.counts)
-		if allow_synth_parts and (mask or not o.defer) and o.kind == nil and B.allow_partial_aura(o,money) and o.parts and o.slot ~= nil
+		if allow_synth_parts and (mask or not o.defer) and o.kind == nil and B.allow_partial_aura(o,money,ctx) and o.parts and o.slot ~= nil
 			and (o.cost or 0) > money and (mask or B.partial_useful(ctx,o,money,final_s)) and B.can_reserve_part(o,options,final_s,ctx,state.counts) then
 			local _, owned_real_sy = B.card_part_counts(o)
 			-- At 6/6 items, NEVER start nibbling a brand-new unowned sibling item (e.g. 200g Fluffy Hat for 2200g Force Staff
@@ -670,9 +670,12 @@ function B.plan_shop(options, money, state, prof, job)
 					local ptag = string.format("шаг->%s:%s",
 						tostring(o.item):gsub("^item_", ""), tostring(pin):gsub("^item_", ""))
 					local plan=ctx and ctx.six
-					if plan and plan.flexible and plan.open[part.item] and plan.meta[o.item]
-						and o.aug_fit~="curse" and (part.price or 0)<=B.item_cost(part.item,0)*1.12 then
-						pw=math.max(pw,part.price+150)
+					if plan and plan.flexible and plan.meta[o.item] and o.aug_fit~="curse" then
+						local started=o.pinned and owned_real_sy>0 and plan.required[o.item]
+							and B.open_component(plan,part.item,state.counts) and B.part_priority(part)>=0
+						if (started or plan.open[part.item]) and part.price<=B.item_cost(part.item,0)*(started and 1.35 or 1.12) then
+							pw=math.max(pw,part.price+150)
+						end
 					end
 					if boots_step and part.price<=B.item_cost(part.item,0)*1.65 then
 						pw=math.max(pw,part.price+300)

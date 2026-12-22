@@ -50,10 +50,20 @@ function hb.mars(hero, ctx, allow_fn)
 	local arena = hb.find_ab(hero, {"mars_arena_of_blood_dc", "mars_arena_of_blood"}, allow_fn)
 	if arena and not ctx.dodge_pending and not ctx.kiting and hb.ready_ok(hero,arena,ctx) and precious_ok(ctx) then
 		local rng = hb.ab_range(hero, arena, 450)
-		local radius=hb.radius(arena,520)
+		local radius=hb.radius(arena,550)
 		local x,y,sc,hits=fight.best_circle(hx,hy,units,radius,rng,0.35,ctx.focus,true)
 		if x and (hits>=4 or sc>=3.8) and hb.future_hits(units,x,y,radius,0.65)>=math.min(3,hits) then
-			return hb.cast_pos(arena, x, y, ctx)
+			local ok,cast,inst=hb.cast_pos(arena,x,y,ctx)
+			if ok then
+				local t=GameRules.GetGameTime()
+				local duration=scope.special(arena,{"duration"})
+				local formation=scope.special(arena,{"formation_time"})
+				local start=t+(cast or 0)+(formation>0 and formation or 0.1)
+				fight.mars_arena={owner=hero,mars=true,x=x,y=y,r=radius,radius=radius,
+					center=Vector(x,y,Entity.GetAbsOrigin(hero).z),started=t,ability=arena,
+					verify_at=start+0.65,until_t=start+(duration>0 and duration or 5.5)}
+				return true,cast,inst
+			end
 		end
 	end
 

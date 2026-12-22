@@ -481,6 +481,17 @@ function B.spend_allowed(c,o,money,cost,counts)
 		return (o.filled or 0)<1 or B.is_pre_boss_shop() or B.is_final_shop()
 	end
 	local id=o.parent_item or o.item
+	-- An automatic pin on an expensive unfinished card must not freeze
+	-- the whole loadout. Keep real recipe combines and user priorities safe.
+	if not r.craft and r.price>money and price>0 and price<=money
+		and not (r.offer.manual_pin and ui.manual_pin:Get()) and not B.wanted(r.id)
+		and id and (not o.kind or o.kind=="part" or o.kind=="craft") and not o.defer
+		and o.aug_fit~="curse" and B.meta_grade(c,o)>0 and B.same_count(p.required,id)>0
+		and not B.sustain_conflict(c,o,counts) and not B.plan_covered(c,o,counts) then
+		local total=math.max(o.parent_cost or o.cost or 0,o.parts_sum or 0)
+		if total<=money or ((o.pinned or (o.parts and B.card_part_counts(o)>0))
+			and B.partial_useful(c,o,money,false)) then return true end
+	end
 	-- A craft already has every ingredient. Only fund a different
 	-- card out of this reserve if it fills an actual missing row.
 	if id and not r.craft then

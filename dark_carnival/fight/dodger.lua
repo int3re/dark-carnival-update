@@ -2436,6 +2436,13 @@ local function find_best_escape(hero, hpos, def, q, filter_fn, ctx, spot_sz)
 				-- Strongly reward running AWAY from Pugna Life Drain caster until the 1460u beam snaps!
 				local d_tb = math.sqrt((cx - tb_x)^2 + (cy - tb_y)^2)
 				sc = sc + (d_tb - tb_d0) * 8.5
+				-- Do not zigzag between opposite exits as the caster moves.
+				-- Keep a clear outward route; other imminent hazards still take precedence.
+				if q.primary and q.primary.siphon and cur_ux and cur_uy and dist>32 and q.count==1
+					and d_tb>tb_d0 and not seg.outside_safe and (seg.end_danger or 0)<=0 then
+					local alignment=(dx*cur_ux+dy*cur_uy)/dist
+					sc=sc+alignment*950
+				end
 			end
 			if cur_ux and cur_uy and dist > 24 and not spot_sz and not c.is_commit then
 				local dot_h = (dx * cur_ux + dy * cur_uy) / dist

@@ -3949,6 +3949,49 @@ local function shopChecks3898()
             setup("legion_commander")
             for mode=0,1 do
                 s.ui.build_mode:Set(mode)
+                do -- R6 Overwhelming Odds: pinned Vladmir vs. 3450g remaining on Daedalus.
+                    local route
+                    for _,r in ipairs(B.meta_routes.legion_commander) do
+                        if r.skill=="Overwhelming Odds" then route=r end
+                    end
+                    local function visit(gold,manual,extra)
+                        extra=extra or 0
+                        local bag={counts={item_phase_boots=1,item_lesser_crit=1,item_desolator=1,item_blades_of_attack=1},
+                            equipped={},money=gold,free=2,bp_free=3,backpack={}}
+                        local c=context("legion_commander",assert(route),bag,6)
+                        c.income,c.plan,c.vector,c.view,c.prof.w,c.prof.effect=1687,{},{},{},{},{}
+                        local crit={item="item_greater_crit",slot=2,pinned=true,manual_pin=manual,cost=3450,gain=18000,
+                            parts={{item="item_lesser_crit",owned=true},{item="item_demon_edge",price=2450},
+                                {item="item_recipe_greater_crit",recipe=true,price=1000}},
+                            apply=function(st) st.counts.item_lesser_crit=nil;st.counts.item_greater_crit=1 end}
+                        local aura={item="item_vladmir",slot=4,pinned=true,cost=1750+extra,mult=1,worth=function() return 2600 end,parts={
+                            {item="item_blades_of_attack",index=0,owned=true},{item="item_lifesteal",index=1,price=900+extra},
+                            {item="item_buckler",index=2,price=425},{item="item_ring_of_basilius",index=3,price=425}},
+                            apply=function(st) st.counts.item_blades_of_attack=nil;st.counts.item_vladmir=1 end}
+                        aura.gain=B.shop_gain(aura,bag,c)
+                        assert(aura.gain>0 and B.meta_grade(c,aura)>0 and not aura.defer,"Vladmir is on the Ristul route")
+                        local job={ctx=c,specials={}}
+                        local plan=B.plan_shop({crit,aura},gold,B.sim_state(bag),c.prof,job)
+                        for i=1,15 do if plan() then break end end
+                        return job.picked[1],aura,crit,c
+                    end
+                    local pick,aura,crit,c=visit(2401)
+                    assert(c.six.finish and c.six.finish.id==crit.item)
+                    assert(pick==aura and B.spend_allowed(c,aura,2401),"R6: pinned Daedalus hoarded all 2401 gold")
+                    assert(not B.spend_allowed(c,{kind="scroll",cost=500},2401),"scroll spent finish funds")
+                    assert(not B.spend_allowed(c,aura,2401,nil,{item_satanic=1}),"conflicting lifesteal path")
+                    local part,card,_,plan=visit(1800,false,300)
+                    assert(part and part.kind=="part" and part.item==card.item and part.part_item~="item_blades_of_attack",
+                        "should make progress on the pinned aura without re-buying Blades")
+                    assert(B.allow_partial_aura(part,1800,plan) and B.spend_allowed(plan,part,1800))
+                    local ready,_,complete=visit(3450)
+                    assert(ready==complete,"affordable Daedalus takes precedence")
+                    local held,other=visit(2401,true)
+                    assert(held~=other,"manual save takes precedence")
+                    assert(not B.spend_allowed(c,aura,2401,nil,{item_ristuls_devotion=1}),
+                        "do not buy Vladmir after the upgrade")
+                    io.stdout:write("4.2.1: R6 Vladmir vs. Daedalus, full and partial buys, mode "..mode.." OK\n")
+                end
                 for _,route in ipairs(B.meta_routes.legion_commander) do
                     local bag={counts={item_phase_boots=1,item_vladmir=1,item_greater_crit=1},equipped={},money=960,free=3,bp_free=3,backpack={}}
                     local c=context("legion_commander",route,bag,7)
@@ -12911,7 +12954,25 @@ local function regressions3875()
         equip("legion_commander",w)
         relic("pyrebrand")
         local pack={mob(801,0),mob(795,100),mob(792,-60)}
-        assert(step(pack)==w and who==ally,"LC: missed Pyrebrand contact")
+        assert(not step(pack),"LC: full-health bystander near Pyrebrand targets")
+        ally.attack=pack[1].npc
+        assert(step(pack)==w and who==ally,"LC: missed real Pyrebrand contact")
+        local tank=npc("npc_dota_hero_troll_warlord",2,460,0,{max_hp=1000,hp=730})
+        f.heroes=function() return {hero,ally,tank} end
+        ally.hp=500
+        world.t=world.t+2
+        f.press_hit(tank,world.t,105)
+        f.press_hit(tank,world.t,95)
+        assert(step(pack,nil,0.95)==w and who==tank,"LC: missed focus fire on a wounded ally")
+        world.t=world.t+2
+        ally.states={[Enum.ModifierState.MODIFIER_STATE_SILENCED]=true}
+        assert(step(pack,nil,0.95)==w and who==ally,"LC: cleanse must beat Pyrebrand damage")
+        ally.attack,ally.hp,ally.states=nil,700,{}
+        local stun=NPC.IsStunned
+        NPC.IsStunned=function(u) return u==ally end
+        assert(step(pack)==w and who==ally,"LC: stunned ally lost priority")
+        NPC.IsStunned=stun
+        f.heroes=function() return {hero,ally} end
         hero.hp=210
         assert(step(pack)==w and who==hero,"LC: chose passive damage over rescue")
         hero.hp=1000
@@ -13191,12 +13252,15 @@ local function regressions3875()
         oracle.items={}
         local card={item="item_vladmir",pinned=true,cost=3098,parts={{item="item_lifesteal",price=1162},{item="item_buckler",price=547}}}
         assert(not B.purchase_block(card.item,true))
+        local route={income=1750,six={flexible=true,meta={item_vladmir=1},visits=3,counts={},required={item_vladmir=1}}}
+        assert(B.allow_partial_aura(card,1806,route),"pinned aura should progress on the active path")
         assert(not B.allow_partial_aura(card,1806) and B.allow_partial_aura(card,3100),"Vladmir should wait for a whole card")
         oracle.items[12]=ability("item_dc_ristuls_devotion")
         assert(B.purchase_block(card.item,true)=="ally_aura" and not B.allow_partial_aura(card,5000))
         oracle.items={}
         hero.mods.modifier_item_ristuls_devotion_aura=true
         assert(B.purchase_block("item_recipe_vladmir",true)=="ally_aura","lost aura between swaps")
+        assert(not B.allow_partial_aura(card,1806,route),"do not duplicate an allied aura")
         hero.items[2]=ability("item_ristuls_devotion")
         assert(not B.purchase_block("item_vladmir",true),"ignored source of own aura")
         Heroes.GetAll,hero.mods,hero.items=all,mods,inv
@@ -17391,6 +17455,7 @@ local function regressions3856()
         local function check(pick,left,hp,units)
             return play.crystal_route(pos,pick,vip,exit,left,340,hp,units,3)
         end
+        assert(check(crystal,55,0.95,crowd) and check(nil,55,0.95,crowd),"healthy runner stopped to fight")
         local yes,reason=check(crystal,55,0.51,crowd)
         assert(not yes and reason=="crowd","must not pick up in the middle of a pack")
         yes,reason=check(nil,55,0.51,crowd)
@@ -19820,10 +19885,43 @@ local function regressions3845()
         assert(not B.has_upgrade_part({parts={{item="item_boots",owned=true},{recipe=true,owned=true}}},{}))
         assert(B.manual_choice(5512,false)==m,"manual save did not complete")
         local previous=s.shop.strategy
-        s.shop.strategy={six={flexible=true}}
+        s.shop.strategy={six={flexible=true,required={},counts={},meta={},open={},by={},path={},visits=3}}
         local direct,hold=B.manual_choice(1048,false)
         assert(not direct and not hold and B.keep_pin(m),"pin blocked other slots")
-        assert(not B.manual_choice(5512,false),"pin bypassed the plan")
+        assert(B.manual_choice(5512,false)==m,"the selected build ignored an affordable explicit pin")
+        local deso={slot=2,item="item_desolator",pinned=true,manual_pin=true,cost=3750,parts_sum=3750,mult=1,defer=true,
+            parts={{item="item_mithril_hammer",index=0,price=1725},{item="item_mithril_hammer",index=1,price=1725},
+                {item="item_blight_stone",index=2,price=300}}}
+        local offers,owned,state,protect=s.shop.offers,s.shop.counts,s.shop.state,s.ui.protect:Get()
+        local net_send,way,done,skip,bat=s.net.send,B.preferred_buy_way,s.buyer.done,s.buyer.skip,s.buyer.bought_at
+        s.shop.offers,s.shop.counts={deso},{}
+        s.shop.state={free=3,bp_free=3,items={},counts=s.shop.counts,equipped={}}
+        s.ui.protect:Set(false)
+        s.buyer.done,s.buyer.skip,s.buyer.bought_at,B.preferred_buy_way=true,{},{},1
+        local clicks={}
+        s.net.send=function(name,args)
+            assert(name=="dark_carnival_buy_item" and args[4][2]==2)
+            clicks[#clicks+1]=args[5][2]
+            return true
+        end
+        s.ui.auto_pin:Set(false)
+        local first=B.manual_choice(3682,false)
+        assert(first and first.kind=="part" and first.item==deso.item,"did not start pinned Desolator outside meta")
+        assert(B.review_manual(3682,world.t) and #clicks==1,"reopened shop skipped manual component")
+        local row=deso.parts[clicks[1]+1]
+        local money=3682-row.price
+        B.review_manual(money,world.t+0.5)
+        assert(#clicks==1,"duplicate click on stale card")
+        row.owned=true
+        deso.cost,deso.parts_sum=3750-row.price,3750-row.price
+        assert(B.review_manual(money,world.t+1) and #clicks==2 and clicks[1]~=clicks[2],"missed next unowned part")
+        assert(clicks[1]==0 and clicks[2]==1,"second Mithril Hammer lost to duplicate filtering")
+        deso.pinned=false
+        B.review_manual(4000,world.t+2)
+        assert(#clicks==2 and not s.buyer.review_order,"buying after unpin")
+        s.net.send,B.preferred_buy_way,s.buyer.done,s.buyer.skip,s.buyer.bought_at=net_send,way,done,skip,bat
+        s.shop.offers,s.shop.counts,s.shop.state=offers,owned,state
+        s.ui.protect:Set(protect)
         s.shop.strategy=previous
         s.ui.auto_pin:Set(false)
         assert(not B.manage_pins(1048,save) and sends==1,"pin switch ignored")
@@ -21024,6 +21122,9 @@ local function regressions3837()
     equip(arena)
     assert(not step("mars",pack,{dodge_pending=true}))
     assert(step("mars",pack)==arena)
+    assert(fight.mars_arena and fight.mars_arena.owner==hero and fight.mars_arena.r==550
+        and fight.mars_arena.until_t>=world.t+5.5,"remember the accepted Arena of Blood")
+    fight.mars_arena=nil
     local charge=ability("spirit_breaker_charge_of_darkness_dc",{behavior=B_UNIT})
     equip(charge)
     far.vy=400
@@ -24937,6 +25038,194 @@ local function regressions386()
 end
 
 local function regressions382()
+    do
+        language_ru=false
+        widgets,orders,commands,config,requests={},{},{},{},{}
+        world.in_game,world.level,world.hud,world.t=true,"camp",nil,316.2
+        world.state=Enum.GameState.DOTA_GAMERULES_STATE_GAME_IN_PROGRESS
+        build_match()
+        local _,api=inspected_session()
+        local play,run,hero=api.play,api.match,world.hero
+        local f,H,D=play.fight,api.haz,play.use("assets.dc_dodger")
+        play.ui.enable:Set(true)
+        play.ui.fight:Set(true)
+        play.ui.items:Set(false)
+        run.on,run.in_airlock,run.encounter,run.objectives=true,false,"combat_2_cosmic_siphon",{Survive=false}
+        hero.name,hero.ranged,hero.pos,hero.hp,hero.max_hp,hero.attack_range,hero.speed=
+            "npc_dota_hero_legion_commander",false,Vector(0,0,128),817,970,150,360
+        hero.abilities,hero.mods,hero.items={},{},{}
+        local function unit(name,x,v)
+            local e=npc(name,3,x,0,{hp=950,max_hp=950})
+            return {npc=e,name=name,x=x,y=0,z=128,vx=v or 0,vy=0,hp=950,visible=true,hull=24,weight=1}
+        end
+        local dp=unit("npc_dota_dark_carnival_death_prophet",-150)
+        local creep=unit("npc_dota_frog_melee_creep",115)
+        local drain=ability("dark_carnival_death_prophet_spirit_siphon")
+        local function hit()
+            H.on_entity_hurt({target=hero,source=dp.npc,ability=drain,damage=26})
+            world.t=world.t+0.25
+            H.tick(hero)
+            return H.query(hero.pos.x,hero.pos.y,world.t).primary
+        end
+        H.reset();D.reset();H.tick(hero)
+        assert(not hit(),"LC in contact can fight a single siphon")
+        assert(not D.tick(hero,{diff=4,encounter=run.encounter}),"no forced retreat from an attackable source")
+        play.combat_step(hero,{creep,dp})
+        assert(hero.attack==dp.npc and not hero.move_to,"attack Death Prophet, not a closer creep or a retreat point")
+        for i=1,5 do assert(not hit(),"alternating attack/escape during one link") end
+        local second=unit(dp.name,255)
+        H.on_entity_hurt({target=hero,source=second.npc,ability=drain,damage=26})
+        world.t=world.t+0.03
+        H.tick(hero)
+        assert(H.query(0,0,world.t).primary.src_ent==second.npc,"a second hazard still needs a dodge")
+        H.on_npc_dying(second.npc)
+        hero.hp=350
+        assert(hit().siphon,"break the link when wounded")
+        assert(D.tick(hero,{diff=4,encounter=run.encounter}) and D.commit and D.commit.x>0,
+            "move away from the caster when wounded")
+        hero.hp=817
+        assert(hit().siphon,"healing during withdrawal must not turn the hero around")
+        H.reset();H.tick(hero)
+        run.manual_until=world.t+1
+        assert(hit().siphon,"manual control")
+        run.manual_until=0
+        hero.ranged=true
+        H.reset();H.tick(hero)
+        assert(hit().siphon,"ranged heroes keep their distance")
+        hero.ranged=false
+        H.reset();D.reset();H.tick(hero)
+        dp.npc.pos,dp.x=Vector(-370,0,128),-370
+        assert(not hit() and not hit() and not hit(),"allow a short approach to the caster")
+        assert(hit().siphon,"break the link after a blocked approach")
+        H.reset();D.reset()
+        local scan=NPCs.InRadius
+        drain.level,drain.phase=1,true
+        dp.npc.abilities={[0]=drain,[drain.name]=drain}
+        NPCs.InRadius=function() return {dp.npc} end
+        world.t=world.t+1
+        H.tick(hero)
+        NPCs.InRadius=scan
+        assert(not H.query(0,0,world.t).primary and run.siphon_lock and run.siphon_lock.siphon_reach,
+            "avoid reversing at the cast warning before the first tick")
+        H.reset();D.reset()
+        run.siphon_lock=nil
+        local apiArena=api.arena
+        play.ui.formation:Set(true)
+        local function reset()
+            world.t=world.t+1
+            hero.attack,hero.move_to,run.swing,run.last_move,run.next_order=nil,nil,nil,nil,0
+        end
+        local incoming=unit("npc_dota_frog_melee_creep",820,-320)
+        local leaving=unit(incoming.name,720,250)
+        for _,mars in ipairs({true,false}) do
+            hero.name=mars and "npc_dota_hero_mars" or "npc_dota_hero_legion_commander"
+            reset()
+            local zone={owner=hero,x=0,y=0,center=Vector(0,0,128),r=550,radius=550,mars=mars,until_t=world.t+5}
+            f[mars and "mars_arena" or "lc_arena"]=zone
+            hero.pos=Vector(0,0,128)
+            play.combat_step(hero,{leaving,incoming})
+            assert(run.guard_zone==zone and zone.wait_x and hero.move_to and hero.move_to.x<550 and hero.move_to.x>300,
+                "move to an intercept INSIDE the arena")
+            reset()
+            hero.pos=Vector(460,0,128)
+            play.combat_step(hero,{incoming})
+            assert(run.guard_zone==zone and not hero.move_to and not hero.attack,"do not chase outside while waiting")
+            reset()
+            hero.pos=Vector(640,0,128)
+            play.combat_step(hero,{creep})
+            assert(hero.move_to and hero.move_to.x<550,"re-enter the arena after dodging")
+            reset()
+            hero.pos=Vector(0,0,128)
+            play.combat_step(hero,{creep,incoming})
+            assert(hero.attack==creep.npc and run.guard_zone==zone,"hit an enemy in the arena first")
+            apiArena.formation_focus(hero,{leaving},hero.pos,1,world.t,false)
+            assert(not run.guard_zone,"release if an outside enemy is running away")
+            zone.until_t=world.t+0.4
+            apiArena.formation_focus(hero,{incoming},hero.pos,1,world.t,false)
+            assert(not run.guard_zone,"release if no enemy will arrive in time")
+            reset()
+            apiArena.formation_focus(hero,{creep},hero.pos,1,world.t,false)
+            assert(not run.guard_zone,"expired arena")
+        end
+        reset()
+        local ally=world.allies[1]
+        ally.name="npc_dota_hero_mars"
+        hero.mods.modifier_mars_arena_of_blood_buff_dc=true
+        apiArena.formation_focus(hero,{creep},hero.pos,1,world.t,false)
+        assert(run.guard_zone and run.guard_zone.mars and run.guard_zone.owner==ally,"benefit from allied Mars")
+        reset()
+        apiArena.formation_focus(hero,{creep},hero.pos,1,world.t,true)
+        assert(not run.guard_zone,"respect urgent exit")
+        hero.mods={}
+        local ult=ability("mars_arena_of_blood_dc",{level=1,cast_point=0.1})
+        apiArena.observe_arena(ally,ult,Vector(-110,45,128),world.t)
+        reset()
+        apiArena.formation_focus(hero,{creep},hero.pos,1,world.t,false)
+        assert(not run.guard_zone,"a cancelled order is not an arena")
+        apiArena.observe_arena(ally,ult,Vector(-110,45,128),world.t)
+        ult.cd=world.t+30
+        reset()
+        apiArena.formation_focus(hero,{creep},hero.pos,1,world.t,false)
+        assert(run.guard_zone and run.guard_zone.x==-110 and run.guard_zone.y==45,"exact allied cast center")
+        play.ui.formation:Set(false)
+        apiArena.formation_focus(hero,{creep},hero.pos,1,world.t,false)
+        assert(not run.guard_zone,"respect disabled allied tactics")
+        play.ui.formation:Set(true)
+        world.t=world.t+8
+        apiArena.formation_focus(hero,{creep},hero.pos,1,world.t,false)
+        assert(not run.guard_zone,"a long cooldown must not extend an expired allied arena")
+        io.stdout:write("4.2.1: Spirit Siphon, arena intercepts, return after dodge and allied casts OK\n")
+    end
+    do
+        language_ru=false
+        widgets,orders,commands,config,requests={},{},{},{},{}
+        world.in_game,world.level,world.hud,world.t=true,"camp",nil,812
+        world.state=Enum.GameState.DOTA_GAMERULES_STATE_GAME_IN_PROGRESS
+        build_match()
+        local _,api=inspected_session()
+        local play,run,hero=api.play,api.match,world.hero
+        local f=play.fight
+        play.ui.enable:Set(true)
+        play.ui.optional:Set(true)
+        play.ui.fight:Set(true)
+        play.ui.items:Set(false)
+        run.on,run.in_airlock,run.encounter,run.objectives=true,false,"combat_6_acrobat",{Survive=false}
+        hero.pos,hero.hp,hero.max_hp,hero.mods,hero.abilities,hero.items=Vector(0,0,128),970,1000,{},{},{}
+        local gem=npc("npc_dota_dark_carnival_retrieval_object",2,260,0)
+        local vip=npc("npc_dota_dark_carnival_retrieval_vip",2,1560,0)
+        local pack={}
+        for i=1,4 do
+            local u=npc("npc_dota_frog_melee_creep",3,100+i*45,0)
+            pack[i]={npc=u,x=u.pos.x,y=0,z=128,hp=500,visible=true,weight=1,hull=24}
+        end
+        f.world=function() return {gem,vip} end
+        f.heroes=function() return {hero} end
+        f.enemies=function() return pack end
+        assert(play.crystal_step(hero) and run.last_move and run.last_move.npc==gem,"missed direct crystal order")
+        local n=#orders
+        world.t=world.t+0.1
+        assert(play.crystal_step(hero) and #orders==n,"spammed crystal orders")
+        world.t=world.t+1
+        assert(play.crystal_step(hero) and run.last_move.npc~=gem,"did not close gap after failed pickup")
+        hero.mods.modifier_dark_carnival_retrieval_carrier=true
+        play.shared.dc_dodger_pending={free_window=0}
+        assert(not play.crystal_step(hero),"crystal route overrode incoming dodge")
+        play.shared.dc_dodger_pending=nil
+        world.t=world.t+1
+        assert(play.crystal_step(hero) and not run.crystal_pick and run.last_move and run.last_move.pos.x>0
+            and not hero.attack,"abandoned delivery for combat")
+        hero.name="npc_dota_hero_legion_commander"
+        local odds=ability("legion_commander_overwhelming_odds_dc",{behavior=B_NO_TARGET,cast_point=0.15,specials={radius=550}})
+        hero.abilities[odds.name]=odds
+        local cast,old=0,Ability.CastNoTarget
+        Ability.CastNoTarget=function(spell) if spell==odds then cast=cast+1 end; return true end
+        world.t=world.t+1
+        assert(play.crystal_step(hero) and cast==1,"did not cast fast AoE while delivering")
+        world.t=world.t+0.38
+        assert(play.crystal_step(hero) and cast==1 and run.last_move and run.last_move.pos.x>0,"did not resume delivery after AoE")
+        Ability.CastNoTarget=old
+        io.stdout:write("4.2.1: crystal pickup, delivery and running casts OK\n")
+    end
     for _,ru in ipairs({false,true}) do
         language_ru=ru
         widgets,orders,commands,config,requests={},{},{},{},{}

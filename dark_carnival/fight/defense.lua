@@ -268,6 +268,8 @@ function rd.cast_spell_on(hero, ab, target, max_dist, cur_dist, tag, push, dispe
 	if name=="legion_commander_press_the_attack_dc" or name=="legion_commander_press_the_attack" then
 		local cc=fight.press_target(ab,target)
 		if not cc or (dispel and cc==0) or (target~=hero and fight.is_double(target)) then return false end
+		-- Routine heals and Pyrebrand need the full team's pressure comparison.
+		if cc==0 and target~=hero and Entity.GetHealth(target)>0.25*Entity.GetMaxHealth(target) then return false end
 	end
 	local beh = Ability.GetBehavior(ab, false) or Ability.GetBehavior(ab) or 0
 	if has(beh, B_TOGGLE) then return false end

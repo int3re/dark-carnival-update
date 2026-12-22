@@ -150,14 +150,16 @@ local function safe_slippers()
 	return false
 end
 
--- Once an ally commits to this aura, unfinished pieces may later auto-combine
--- on a different shop action. In a team buy Vladmir only as a complete card.
-function B.allow_partial_aura(o,money)
+-- Keep opportunistic aura purchases atomic. A pinned, planned aura can
+-- progress in stages while no teammate owns the aura or its upgrades.
+function B.allow_partial_aura(o,money,c)
 	if not o or family(o.item)~="vladmir" then return true end
 	local has,n=B.scan_ally_auras()
 	if has.vladmir then return false end
-	local total=math.max(o.cost or 0,o.parts_sum or 0)
-	return n<2 or (total>0 and (money or 0)>=total)
+	local total=math.max(o.parent_cost or o.cost or 0,o.parts_sum or 0)
+	if n<2 or (total>0 and (money or 0)>=total) then return true end
+	return o.pinned and c~=nil and B.meta_grade(c,o)>0 and not B.sustain_conflict(c,o)
+		and not B.plan_covered(c,o) and B.partial_useful(c,o,money or 0,B.is_final_shop()) or false
 end
 
 -- RelicRestriction in npc_items_relics.txt, independent of RelicHero.
