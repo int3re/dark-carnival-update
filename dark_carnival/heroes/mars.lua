@@ -52,6 +52,11 @@ function hb.mars(hero, ctx, allow_fn)
 		local rng = hb.ab_range(hero, arena, 450)
 		local radius=hb.radius(arena,550)
 		local x,y,sc,hits=fight.best_circle(hx,hy,units,radius,rng,0.35,ctx.focus,true)
+		if x and fight.has_relic(hero,"colosseum") and (x-hx)^2+(y-hy)^2>(radius*0.4)^2
+			and hb.future_hits(units,hx,hy,radius-25,0.35)>=hits
+			and (not ctx.focus or dist(hx,hy,ctx.focus.x,ctx.focus.y)<radius-25) then
+			x,y=hx,hy
+		end
 		if x and (hits>=4 or sc>=3.8) and hb.future_hits(units,x,y,radius,0.65)>=math.min(3,hits) then
 			local ok,cast,inst=hb.cast_pos(arena,x,y,ctx)
 			if ok then
@@ -72,7 +77,13 @@ function hb.mars(hero, ctx, allow_fn)
 	if spear and hb.ready_ok(hero, spear, ctx) then
 		local rng = hb.ab_range(hero, spear, 1100)
 		local x, y, sc, hits = fight.best_line(hx, hy, units, 180, rng, 1400, 0.25, ctx.focus)
-		if x and (hits >= 2 or sc >= 2.2 or ctx.big) then
+		local burst=false
+		if x and hits<2 and fight.has_relic(hero,"boomstick") then
+			local length=math.max(1,dist(hx,hy,x,y))
+			local ex,ey=hx+(x-hx)*rng/length,hy+(y-hy)*rng/length
+			burst=hb.future_hits(units,ex,ey,600,0.25+rng/1400)>=3
+		end
+		if x and (hits >= 2 or sc >= 2.2 or ctx.big or burst) then
 			return hb.cast_pos(spear, x, y, ctx)
 		end
 	end

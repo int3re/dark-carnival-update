@@ -143,6 +143,50 @@ function hb.magic_hit(hero,u,raw)
 	return math.floor(raw*math.max(0,1+amp)*(1-mr))
 end
 
+-- Use only damage exposed by the ability, never a guessed level table
+-- for a manual finisher. Missing data should leave control with the player.
+function hb.listed_damage(ab,keys)
+	local damage=scope.special(ab,keys)
+	if damage>0 then return damage end
+	if not Ability.GetDamage then return 0 end
+	local ok,n=pcall(Ability.GetDamage,ab)
+	return ok and tonumber(n) or 0
+end
+
+function hb.barriers(unit,physical)
+	if not NPC.GetBarriers then return 0 end
+	local ok,b=pcall(NPC.GetBarriers,unit)
+	if not ok then return math.huge end
+	if type(b)~="table" then return 0 end
+	return math.max(0,b.all and tonumber(b.all.current) or 0)
+		+math.max(0,b.magic and tonumber(b.magic.current) or 0)
+		+(physical and math.max(0,b.physical and tonumber(b.physical.current) or 0) or 0)
+end
+
+-- Solve for the time each moving blocker meets the projectile's plane.
+-- Using the target's arrival time for every creep misses crossing packs.
+function hb.in_front(ctx,target,dx,dy,width,prep,speed,filter)
+	local hx,hy=origin(ctx.hero)
+	local length=math.sqrt(dx*dx+dy*dy)
+	if length<1 then return 0 end
+	local ax,ay=dx/length,dy/length
+	local count=0
+	for _,u in ipairs(ctx.units) do
+		if u.npc and u.npc~=target.npc and u.visible~=false and not (u.decoy or u.prio_destroy)
+			and (u.hp or 1)>0 and (not filter or filter(u)) then
+			local vx,vy=u.vx or 0,u.vy or 0
+			local x,y=u.x-hx+vx*prep,u.y-hy+vy*prep
+			local relative=speed-vx*ax-vy*ay
+			local flight=relative>0 and (x*ax+y*ay)/relative
+			if flight and flight>0 and flight*speed<length
+				and math.abs((x+vx*flight)*ay-(y+vy*flight)*ax)<=width+(u.hull or 24) then
+				count=count+1
+			end
+		end
+	end
+	return count
+end
+
 -- Do not credit another player's projected damage toward a guaranteed kill.
 -- Use the health trend only to avoid targeting an already doomed enemy.
 function hb.magic_finish(hero,u,raw,eta)
@@ -151,14 +195,81 @@ function hb.magic_finish(hero,u,raw,eta)
 	local need=math.max(hp,u.hp or 0)+math.max(0,NPC.GetHealthRegen and NPC.GetHealthRegen(u.npc) or 0)*eta
 	local dealt=hb.magic_hit(hero,u,raw)
 	if need>dealt then return false end
-	if NPC.GetBarriers then
-		local ok,bar=pcall(NPC.GetBarriers,u.npc)
-		if not ok then return false end
-		if type(bar)=="table" then
-			need=need+(bar.magic and tonumber(bar.magic.current) or 0)+(bar.all and tonumber(bar.all.current) or 0)
+	return need+hb.barriers(u.npc)<=dealt
+end
+
+-- Both arrows hit the first layer of creeps before the captain.
+-- Sacred Arrow stops there unless upgraded. Powershot loses damage per hit.
+function hb.captain_line(hero,ctx,ab,powershot)
+	local raw=hb.listed_damage(ab,powershot and {"powershot_damage","damage"} or {"damage","AbilityDamage"})
+	if raw<=0 then
+		if ctx.captains_only or powershot then return end
+		raw=60+100*math.min(3,Ability.GetLevel(ab)-1)
+	end
+	local speed=scope.special(ab,{"arrow_speed"})
+	local range=scope.special(ab,{"arrow_range"})
+	local width=scope.special(ab,{"arrow_width"})
+	local bonus=scope.special(ab,{"arrow_bonus_damage"})
+	if bonus<=0 and not ctx.captains_only then bonus=180 end
+	local pierce=scope.special(ab,{"pierce_units"})>0
+	local loss=scope.special(ab,{"damage_reduction"})
+	if speed<=0 then speed=powershot and 3000 or 900 end
+	if range<=0 then range=3000 end
+	if width<=0 then width=powershot and 125 or 115 end
+	if loss<=0 then loss=0.20 elseif loss>1 then loss=loss/100 end
+	local prep=(Ability.GetCastPoint(ab,false) or 0.5)+(powershot and 1 or 0)
+	local hx,hy=origin(hero)
+	local best,x,y
+	for _,u in ipairs(ctx.units) do
+		if (ctx.captains_only and fight.captain_prey(u))
+			or (not ctx.captains_only and fight.elite(u) and fight.volley_target(u)) then
+			local dx,dy,eta=hb.intercept(u,hx,hy,prep,speed,range)
+			if dx and (not best or eta<best) then
+				local n=hb.in_front(ctx,u,dx,dy,width,prep,speed)
+				local damage=raw
+				if powershot then
+					damage=raw*math.max(0,1-loss)^n
+				elseif n>0 and not pierce then
+					damage=0
+				else
+					damage=raw+math.max(0,bonus)*math.min(1,math.sqrt(dx*dx+dy*dy)/1500)
+				end
+				if damage>0 and hb.magic_finish(hero,u,damage,eta) then
+					x,y,best=hx+dx,hy+dy,eta
+				end
+			end
 		end
 	end
-	return need<=dealt
+	return x,y
+end
+
+-- Resolve the live replacement button before scanning the wave.
+local finishers={
+	sniper="sniper_assassinate",axe="axe_culling_blade",mirana="mirana_arrow",
+	windrunner="windrunner_powershot",hoodwink="hoodwink_sharpshooter",
+}
+function fight.finish_captain(hero,key,tag)
+	local id=finishers[key]
+	if not id or fight.busy(hero) then return false end
+	local ab=hb.find_ab(hero,{id.."_dc",id})
+	if not ab then return false end
+	local ctx=fight.context(hero,{},nil,tag,true)
+	ctx.captains_only=true
+	if not hb.ready_ok(hero,ab,ctx) then return false end
+	local shared=scope.use("assets.dc_shared")
+	ctx.danger_fn,ctx.landing_safe=shared.danger_at,shared.landing_safe
+	local range=math.max(3000,hb.ab_range(hero,ab,0),scope.special(ab,{"arrow_range"}))
+	local units=fight.enemies(hero,Entity.GetAbsOrigin(hero),range+150)
+	if #units==0 then return false end
+	ctx.units=units
+	if key=="sniper" then return fight.sniper_autocast(hero,ctx) end
+	if key=="axe" then return fight.finish_axe(hero,ctx,ab) end
+	if key=="hoodwink" then return fight.finish_hoodwink(hero,ctx,ab) end
+	local power=key=="windrunner"
+	if power and (ctx.hp<0.48 or not hb.can_channel(ctx,320)) then return false end
+	local x,y=hb.captain_line(hero,ctx,ab,power)
+	if x then return hb.cast_pos(ab,x,y,ctx) end
+	return false
 end
 
 -- Test the center and both angular edges. Between any two boundaries
@@ -210,7 +321,7 @@ end
 
 function hb.can_channel(ctx, clearance)
 	if ctx.dodge_pending or ctx.dodge_only or ctx.kiting or ctx.trapped or ctx.spotlight or ctx.finale_volley then return false end
-	if ctx.tag=="dc_selfplay" and not scope.fight.brawl then
+	if (ctx.tag=="dc_selfplay" or ctx.captains_only) and not scope.fight.brawl then
 		local hazards,t=scope.use("assets.dc_hazard"),GameRules.GetGameTime()
 		if scope.use("assets.dc_shared").dc_spotlight_active or hazards.finale_channel_unsafe(ctx.hero,t)
 			or hazards.wheel_unresolved(ctx.hero,t) then return false end

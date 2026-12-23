@@ -2,15 +2,14 @@ return function(scope)
 local hb, origin, fight, dist = scope.hb, scope.origin, scope.fight, scope.dist
 local has, attack_damage, B_POINT, B_NO_TARGET = scope.has, scope.attack_damage, scope.B_POINT, scope.B_NO_TARGET
 local mark, chakram_spot, special, CHAKRAMS = scope.mark, scope.chakram_spot, scope.special, scope.CHAKRAMS
-local lead = scope.lead
 
 local saw_names = {"shredder_chakram", "shredder_chakram_2", "shredder_twisted_chakram"}
+local low_mana_saws = {saw_names[3],saw_names[1],saw_names[2]}
 
 local function nearby_trees(hero, hx, hy, rng)
 	local trees = scope.use("assets.dc_nav").nearby_trees(Entity.GetAbsOrigin(hero), rng, true)
 	for _, tree in ipairs(trees) do
 		tree.dx, tree.dy = tree.pos.x-hx, tree.pos.y-hy
-		tree.d = math.sqrt(tree.dx*tree.dx + tree.dy*tree.dy)
 	end
 	return trees
 end
@@ -25,57 +24,129 @@ local function clear_chain(trees, nx, ny, length, radius)
 	return true
 end
 
-local function chain(hero, ctx, ab, escape)
-	local hx, hy = origin(hero)
-	local rng = hb.ab_range(hero, ab, 1050)
+local barrier_mod = "modifier_item_dark_carnival_relic_lifeline_chain_barrier"
+
+local function recently_hit(unit)
+	local hit = fight.press_hits and fight.press_hits[Entity.GetIndex(unit)]
+	if not hit or hit.unit ~= unit then return false end
+	local age = GameRules.GetGameTime()-hit.at
+	return age >= 0 and age <= 1.25
+end
+
+-- The event button is POINT by default. Some builds add UNIT_TARGET at runtime.
+-- For a point cast, aim where the ally will meet the outgoing hook.
+local function ally_anchor(ally,hx,hy,cp,speed,rng)
+	local x,y,vx,vy = scope.motion(ally)
+	if dist(hx,hy,x,y)>rng then return end
+	if not NPC.IsRunning(ally) then return x-hx,y-hy end
+	local ms = NPC.GetMoveSpeed(ally) or 0
+	if vx*vx+vy*vy < (ms*0.45)^2 or vx*vx+vy*vy > (ms*1.25)^2 then
+		local fx,fy = hb.hero_forward(ally)
+		if not fx then return end
+		vx,vy = fx*ms,fy*ms
+	end
+	return hb.intercept({x=x,y=y,vx=vx,vy=vy},hx,hy,cp,speed,rng)
+end
+
+local function chain_plan(hero,ctx,ab,units,escape,near)
+	local hx,hy = origin(hero)
+	local lvl = math.max(1,math.min(4,Ability.GetLevel(ab)))
+	local rng = hb.ab_range(hero,ab,600+150*lvl)
+	local hook = special(ab,{"chain_radius"})
+	if hook<=0 then hook=90 end
+	local radius = special(ab,{"radius"})
+	if radius<=0 then radius=225 end
+	local speed = special(ab,{"speed"})
+	if speed<=0 then speed=2000+200*lvl end
+	local cp = Ability.GetCastPoint(ab,false) or 0.3
+	local flags = hb.ab_beh(ab)
+	local lifeline = fight.has_relic(hero,"lifeline_chain")
+	local rig = fight.has_relic(hero,"whirlwind_rig")
+	local exposed = lifeline and not hb.has_mod(hero,barrier_mod)
+		and (near>=2 or (near>0 and ctx.hp<0.82) or recently_hit(hero))
 	local trees = nearby_trees(hero,hx,hy,rng)
-	local hook = special(ab, {"chain_radius"})
-	if hook <= 0 then hook = 90 end
-	local radius = special(ab, {"radius"})
-	if radius <= 0 then radius = 225 end
-	local speed = special(ab, {"speed"})
-	if speed <= 0 then speed = 2200 end
-	local cp = Ability.GetCastPoint(ab, false) or 0
-	local best, bx, by = -math.huge, nil, nil
-	for _, tree in ipairs(trees) do
-		local d = tree.d
-		if d >= 280 then
-			local nx, ny = tree.dx/d, tree.dy/d
-			local x, y = hx + tree.dx, hy + tree.dy
-			local land, hits, score, gap = 0, 0, 0, 1000
-			for _, u in ipairs(ctx.units) do
-				local dx, dy = u.x-hx, u.y-hy
-				local lead = math.min(1, cp + (d + math.max(0, dx*nx+dy*ny))/speed)
-				dx, dy = dx+(u.vx or 0)*lead, dy+(u.vy or 0)*lead
-				local along = dx*nx + dy*ny
-				local sep = dist(tree.dx,tree.dy,dx,dy)
-				gap = math.min(gap,sep,dist(x,y,u.x,u.y))
-				if sep < 260 then land = land+1 end
-				if not u.immune and along >= 50 and along <= d and math.abs(dx*ny-dy*nx) <= radius then
-					hits, score = hits+1, score+(u.weight or 1)
-				end
+	local best
+	local function consider(dx,dy,ally)
+		local d = math.sqrt(dx*dx+dy*dy)
+		if d < (ally and 90 or 200) or d > rng then return end
+		local nx,ny = dx/d,dy/d
+		local x,y = hx+dx,hy+dy
+		-- Aim at the trunk, but check the reachable side of its blocked grid cell.
+		local edge = ally and 0 or math.min(hook,80)
+		local lx,ly = x-nx*edge,y-ny*edge
+		local eta = cp+(2*d-edge)/speed
+		local hits,score,land,gap,at_end = 0,0,0,math.huge,0
+		for _,u in ipairs(units) do
+			local ux,uy = u.x-hx,u.y-hy
+			local along = math.max(0,math.min(d,ux*nx+uy*ny))
+			local dt = cp+(d+along)/speed
+			local vx,vy = u.vx or 0,u.vy or 0
+			local px,py = ux+vx*dt,uy+vy*dt
+			local sep = dist(lx,ly,u.x+vx*eta,u.y+vy*eta)
+			gap = math.min(gap,sep,dist(lx,ly,u.x,u.y))
+			if sep < 260 then land=land+1 end
+			if sep < 325 then at_end=at_end+1 end
+			along = px*nx+py*ny
+			if along>=0 and along<=d and math.abs(px*ny-py*nx)<=radius then
+				hits,score = hits+1,score+(u.weight or 1)
 			end
-			local good = escape and gap >= 440 or not escape and land <= 2 and (hits >= 2 or score >= 2.8)
-			local value = escape and (gap - d*0.12) or (score - land*0.65 - d*0.001)
-			if good and value > best and clear_chain(trees,nx,ny,d,hook) and fight.safe_dash(ctx,x,y,escape) then
-				bx, by, best = x, y, value
+		end
+		local save,aid = false,0
+		if ally and not hb.has_mod(ally,barrier_mod) then
+			local hp = Entity.GetHealth(ally)/math.max(1,Entity.GetMaxHealth(ally))
+			local pressure = hb.enemies_in(units,x,y,440)
+			local hurt = recently_hit(ally)
+			if hurt or pressure>=2 or (pressure>0 and (hp<0.90 or NPC.IsStunned(ally))) then
+				save = true
+				aid = 3+(1-hp)*6+math.min(3,pressure)+(hurt and 2 or 0)
+			end
+		end
+		local value,reason
+		if escape then
+			if gap < 440 then return end
+			value,reason = math.min(1000,gap)*0.01-d*0.001+aid,"escape"
+		else
+			local retreat = ctx.kiting or ctx.trapped or ctx.hp<0.50
+			local burst = rig and at_end>=2
+			local damage = hits>=2 or score>=2.8 or burst
+			if retreat and (gap<330 or d<250) then return end
+			if land>2 and not (land<=4 and ctx.hp>=0.70 and (burst or save or exposed)) then return end
+			if not (damage or save or exposed) then return end
+			-- A shield alone should not drag us away from the fight.
+			if not (save or damage or retreat) and (d>575 or gap>475) then return end
+			if ctx.last_hit and not save and not recently_hit(hero) then return end
+			if ctx.hp<0.44 and not (exposed or save or retreat and gap>=440) then return end
+			value = score+aid-land*0.65-d*0.001+(rig and at_end*1.25 or 0)
+			reason = save and "ally" or (exposed and "barrier" or (burst and "rig" or "damage"))
+		end
+		if best and value<=best.value then return end
+		if not clear_chain(trees,nx,ny,d,hook) then return end
+		if not ally and ctx.danger_fn and (ctx.danger_fn(x,y) or 0)>0.25 then return end
+		if not fight.safe_dash(ctx,lx,ly,escape,eta) then return end
+		best={value=value,x=x,y=y,ally=ally,hits=hits,reason=reason,
+			target=ally and has(flags,scope.B_UNIT),priority=escape or save or exposed or hits>=3 or (rig and at_end>=2)}
+	end
+	if lifeline and not fight.brawl then
+		local team = Entity.GetTeamNum(hero)
+		for _,a in ipairs(fight.heroes()) do
+			if a~=hero and fight.live_target(hero,a) and Entity.GetTeamNum(a)==team
+				and not (NPC.IsIllusion(a) or fight.is_double(a) or NPC.HasState(a,Enum.ModifierState.MODIFIER_STATE_INVULNERABLE)) then
+				local dx,dy = ally_anchor(a,hx,hy,cp,speed,rng)
+				if dx then consider(dx,dy,a) end
 			end
 		end
 	end
-	if bx then return hb.cast_pos(ab,bx,by,ctx) end
-	if hb.has_mod(hero, "modifier_item_dark_carnival_relic_lifeline_chain") then
-		local ally = hb.best_ally(hero, rng, escape and "hurt" or "frontline", ctx.units)
-		if ally then
-			local x, y = origin(ally)
-			local d = dist(hx,hy,x,y)
-			local hurt = Entity.GetHealth(ally) < 0.58*Entity.GetMaxHealth(ally)
-			if d >= 250 and d <= rng and ((escape and hb.enemies_in(ctx.units,x,y,440)==0) or (not escape and hurt))
-				and clear_chain(trees,(x-hx)/d,(y-hy)/d,d,hook) and fight.safe_dash(ctx,x,y,escape) then
-				return hb.cast_pos(ab,x,y,ctx)
-			end
-		end
+	if has(flags,B_POINT) then
+		for _,tree in ipairs(trees) do consider(tree.dx,tree.dy) end
 	end
-	return false
+	return best
+end
+
+local function fire_chain(ctx,ab,plan)
+	ctx.aim_log = string.format(" chain=%s anchor=%s hits=%d aim=(%.0f,%.0f)",plan.reason,
+		plan.ally and NPC.GetUnitName(plan.ally) or "tree",plan.hits,plan.x,plan.y)
+	if plan.target then return hb.cast_tgt(ab,plan.ally,ctx) end
+	return hb.cast_pos(ab,plan.x,plan.y,ctx)
 end
 
 local function saw_target(hero, ctx, ab, units, focus, damage)
@@ -120,20 +191,25 @@ function hb.timber(hero, ctx, allow_fn)
 	local near, weight = hb.enemies_in(ctx.units,hx,hy,420)
 	local danger = ctx.hp < 0.42 and (near >= 2 or weight >= 2.8 or (near > 0 and ctx.hp < 0.25))
 	local tc = hb.find_ab(hero, {"shredder_timber_chain_dc","shredder_timber_chain"}, allow_fn)
-	-- The ordinary kite cap (0.28 s) is shorter than Chain's 0.30 s cast.
-	-- Only relax it for an escape with no pending dodge or forced movement.
-	local can_chain = tc and not ctx.no_dash and hb.ready_ok(hero,tc,ctx)
-	if not can_chain and danger and ctx.chain_escape and not ctx.no_dash and tc then
-		can_chain = hb.ready_ok(hero,tc,{max_cast_point=0.32})
-	end
-	if danger and can_chain then
-		local fired, cp, instant = chain(hero,ctx,tc,true)
-		if fired then return true,cp,instant end
+	local root = Enum.ModifierState.MODIFIER_STATE_ROOTED
+	local can_move = tc and #units>0 and not (ctx.no_dash or ctx.exit_rush or ctx.dodge_pending
+		or ctx.dodge_only or (root and NPC.HasState(hero,root)))
+	local plan
+	if can_move then
+		-- Only relax the normal 0.28 s kite limit for an emergency escape.
+		local relax = danger and ctx.chain_escape and ctx.max_cast_point==0.28
+			and (Ability.GetCastPoint(tc,false) or 0)<=0.32
+		if hb.ready_ok(hero,tc,ctx,relax) then
+			plan = chain_plan(hero,ctx,tc,units,danger,near)
+			if plan and plan.priority then return fire_chain(ctx,tc,plan) end
+			if not plan then ctx.aim_log=" chain=no_safe_anchor" end
+		end
 	end
 
 	local ra = hb.find_ab(hero, {"shredder_reactive_armor_dc","shredder_reactive_armor"}, allow_fn)
 	if ra and hb.ready_ok(hero,ra,ctx) and has(hb.ab_beh(ra),B_NO_TARGET)
-		and (danger or near >= 3 or (near > 0 and (weight >= 2.8 or ctx.hp < 0.65))) then
+		and (danger or near >= 3 or (near > 0 and (weight >= 2.8 or ctx.hp < 0.65))
+			or (near>=2 and fight.has_relic(hero,"barbed_plate") and hb.enemies_in(units,hx,hy,285)>=2)) then
 		return hb.cast_nt(ra,ctx)
 	end
 	if #units == 0 then return false end
@@ -149,6 +225,7 @@ function hb.timber(hero, ctx, allow_fn)
 		end
 	end
 
+	if plan then return fire_chain(ctx,tc,plan) end
 	if ctx.kiting and ctx.hp < 0.25 then return false end
 	local flame = hb.find_ab(hero, {"shredder_flamethrower","shredder_flamethrower_dc"}, allow_fn)
 	if flame and hb.ready_ok(hero,flame,ctx) and mana >= reserve+(Ability.GetManaCost(flame) or 0) then
@@ -176,7 +253,10 @@ function hb.timber(hero, ctx, allow_fn)
 	end
 
 	focus = focus or fight.nearest(hx,hy,units)
-	for _, name in ipairs(saw_names) do
+	-- Twisted returns by itself. Use it first if sustaining a normal saw
+	-- would consume the mana reserved for Timber Chain.
+	local cheap=mana-reserve<NPC.GetMaxMana(hero)*0.35 and fight.has_relic(hero,"warped_saw")
+	for _,name in ipairs(cheap and low_mana_saws or saw_names) do
 		local ch = hb.find_ab(hero,{name},allow_fn)
 		if ch and hb.ready_ok(hero,ch,ctx) then
 			local drain = name ~= "shredder_twisted_chakram"
@@ -187,10 +267,6 @@ function hb.timber(hero, ctx, allow_fn)
 				if x then return hb.cast_pos(ch,x,y,ctx) end
 			end
 		end
-	end
-	local rig = hb.has_mod(hero,"modifier_item_dark_carnival_relic_whirlwind_rig")
-	if can_chain and ctx.hp >= (rig and 0.44 or 0.50) and not ctx.kiting and not ctx.trapped then
-		return chain(hero,ctx,tc,false)
 	end
 	return false
 end

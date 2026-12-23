@@ -146,7 +146,9 @@ function hb.dark_seer(hero, ctx, allow_fn)
 		local delay=(Ability.GetCastPoint(vac,false) or 0)+0.06
 		local budget=NPC.GetMana(hero)-(Ability.GetManaCost(vac) or 0)
 		local pair=can_combo and budget>=(Ability.GetManaCost(wall) or 0)
-		local x,y,sc,hits=fight.best_circle(hx,hy,units,rad,pair and math.min(wr,rng) or rng,delay,ctx.focus,true)
+		local knuckles=fight.has_relic(hero,"quantum_knuckles") and not (important or press)
+		local x,y,sc,hits=fight.best_circle(hx,hy,units,rad,pair and math.min(wr,rng) or rng,delay,not knuckles and ctx.focus or nil,true)
+		if knuckles and x and hits<5 and hb.future_hits(units,x,y,rad,delay+0.45)>=hits+2 then x=nil end
 		local hold=sync and x and hits<=3 and hb.future_hits(units,x,y,rad,math.min(1.2,wall_cd+delay))>=hits and dist(hx,hy,x,y)<=wr
 			and budget>=(Ability.GetManaCost(wall) or 0)
 		if x and not hold and (hits>=3 or (hits>=2 and sc>=2.8) or sc>=3.5

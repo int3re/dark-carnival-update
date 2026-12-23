@@ -139,7 +139,11 @@ function hb.void_spirit(hero, ctx, allow_fn)
 
 	-- 1) Resonant Pulse (physical shield + AoE nuke; Reverberating Gloves adds huge AS!)
 	local rp = hb.find_ab(hero, {"void_spirit_resonant_pulse_dc", "void_spirit_resonant_pulse"}, allow_fn)
-	if rp and hb.ready_ok(hero, rp, ctx) then
+	local preserve=rp and not risk and ctx.hp>=0.60 and fight.has_relic(hero,"reverberating_gloves")
+		and (hb.has_mod(hero,"modifier_void_spirit_resonant_pulse_physical_buff")
+			or hb.has_mod(hero,"modifier_void_spirit_resonant_pulse_physical_buff_dc"))
+	if preserve and near>0 and not ctx.kiting and not ctx.dodge_pending then return false end
+	if rp and not preserve and hb.ready_ok(hero, rp, ctx) then
 		if hb.future_hits(units,hx,hy,hb.radius(rp,500),Ability.GetCastPoint(rp,false) or 0)>=1 then
 			return hb.cast_nt(rp, ctx)
 		end

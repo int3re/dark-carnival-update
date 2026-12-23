@@ -184,6 +184,31 @@ function B.plan_six(c,st,options)
 	end
 	for _,id in ipairs(route.items) do target(id) end
 	target(route.boot)
+	-- The Odds/Courage and Warhorn builds share their boots and five items.
+	-- Keep the sixth slot open to the Warhorn finish when it is offered,
+	-- pinned or already started. Do not mix unrelated branches or modes.
+	local bridge=false
+	if h=="legion_commander" and mode=="adaptive" and not p.meta.item_dc_spell_prism
+		and not owned(st,"item_watchers_gaze") and not owned(st,"item_desolator")
+		and not B.wanted("item_watchers_gaze") and not B.wanted("item_desolator")
+		and (prices.item_pers or prices.item_dc_quickening_charm or prices.item_dc_spell_prism
+			or owned(st,"item_pers") or owned(st,"item_dc_quickening_charm") or owned(st,"item_dc_spell_prism")
+			or bias.held.commanders_warhorn) then
+		for _,alt in ipairs(B.meta_routes[h] or {}) do
+			if alt.boot==route.boot and alt.prefix=="legion_commander_gladiators_unite" then
+				local shared,prism=0,false
+				for _,id in ipairs(alt.items) do
+					if id=="item_dc_spell_prism" then prism=true
+					elseif bias.meta_index and bias.meta_index[id] then shared=shared+1 end
+				end
+				if prism and shared>=5 and not B.purchase_block("item_dc_spell_prism") and not B.purchase_block("item_dc_quickening_charm") then
+					target("item_dc_spell_prism")
+					bridge=p.meta.item_dc_spell_prism==2
+				end
+				break
+			end
+		end
+	end
 	local pool,by={},{}
 	local boot_branch=B.owned_boot_branch(st.counts)
 	local function add(id,w,why)
@@ -213,6 +238,7 @@ function B.plan_six(c,st,options)
 		if i>3 and id=="item_bfury" and not c.packs and not owned(st,"item_pers") and not strict then w=w-28 end
 		add(id,w,"meta")
 	end
+	if bridge then add("item_dc_spell_prism",owned(st,"item_pers") and 105 or 84,"cooldown") end
 	if route.boot then add(route.boot,146,"boots") end
 	if c.round<=3 then
 		for i,id in ipairs(route.opening) do

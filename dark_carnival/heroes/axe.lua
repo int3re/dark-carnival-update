@@ -408,13 +408,18 @@ local function cull_execute(hero,ctx,ab,rng,radius,t)
 	if speed<100 then speed=1050 end
 	local active,priority={},nil
 	for _,u in ipairs(ctx.units) do
-		if fight.boss_target(ctx,u) and fight.volley_target(u,true) and dist(hx,hy,u.x,u.y)<=rng+radius+150 then
+		if (not ctx.captains_only or fight.captain_prey(u)) and fight.boss_target(ctx,u)
+			and fight.volley_target(u,true) and dist(hx,hy,u.x,u.y)<=rng+radius+150 then
 			local dt=0.1+math.min(rng,dist(hx,hy,u.x,u.y))/speed
-			local hp=fight.expected_health(u,Entity.GetHealth(u.npc),t,dt)
+			local current=Entity.GetHealth(u.npc)
+			local hp=fight.expected_health(u,current,t,dt)
 			if hp>0 then
+				local regen=math.max(0,NPC.GetHealthRegen and NPC.GetHealthRegen(u.npc) or 0)*dt
+				if ctx.captains_only then hp=math.max(current,u.hp or 0)+hb.barriers(u.npc,true)+regen
+				elseif hp>=current then hp=hp+regen end
 				active[#active+1]=u
 				local boss=NPC.IsBoss(u.npc) or is_dc_boss_name(u.name or "")
-				local captain=u.elite or (u.name or ""):find("captain",1,true)
+				local captain=ctx.captains_only or u.elite or (u.name or ""):find("captain",1,true)
 				if (captain and not boss and hp*100<=Entity.GetMaxHealth(u.npc)*execute)
 					or ((boss or captain) and hp<=dmg) then
 					local px,py=u.x+(u.vx or 0)*dt,u.y+(u.vy or 0)*dt
@@ -432,6 +437,14 @@ local function cull_execute(hero,ctx,ab,rng,radius,t)
 	end
 	if priority then return priority[1],priority[2],"finish" end
 	return nil,nil,nil,active,speed
+end
+
+function fight.finish_axe(hero,ctx,cull)
+	if ctx.hp<0.38 or NPC.HasState(hero,Enum.ModifierState.MODIFIER_STATE_ROOTED)
+		or not has(hb.ab_beh(cull),B_POINT) or not ctx.landing_safe then return false end
+	local x,y,why=cull_execute(hero,ctx,cull,hb.ab_range(hero,cull,500),hb.radius(cull,250),GameRules.GetGameTime())
+	if why=="execute" then return hb.cast_pos(cull,x,y,ctx) end
+	return false
 end
 
 local function cull_landing(hero,ctx,rng,radius,active,speed)

@@ -123,11 +123,14 @@ local function plague_target(hero,ctx,ult,units)
 	local radius=scope.special(ult,{"spread_radius","contagion_radius"})
 	if radius<150 or radius>1200 then radius=450 end
 	local best,score,hits
+	local passive=fight.has_relic(hero,"spiteblood_gland")
 	for _,u in ipairs(units) do
 		local boss=ctx.boss_fight or u.big or u.hero
 		local elite=boss or fight.elite(u)
 		if (elite or not ctx.formation) and fight.boss_target(ctx,u) and dist(hx,hy,u.x,u.y)<=rng
-			and not NPC.HasModifier(u.npc,"modifier_venomancer_noxious_plague_primary") then
+			and not NPC.HasModifier(u.npc,"modifier_venomancer_noxious_plague_primary")
+			and not (passive and (NPC.HasModifier(u.npc,"modifier_venomancer_noxious_plague_primary_dc")
+				or NPC.HasModifier(u.npc,"modifier_venomancer_noxious_plague"))) then
 			local n=hb.future_hits(units,u.x+(u.vx or 0)*0.45,u.y+(u.vy or 0)*0.45,radius,0.45)
 			if boss or (elite and n>=3) or (not ctx.formation and n>=4) then
 				local s=(boss and 40 or elite and 8 or 0)+math.min(n,20)+(u==ctx.focus and 1 or 0)

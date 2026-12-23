@@ -1,70 +1,76 @@
 return function(scope)
-local use = scope.use
-
--- Sniper: Assassinate finishes captains one shot can kill. Each captain it kills gives +3 agility,
--- +50 Assassinate damage and 5% shorter aim (up to 50%), for the rest of the run.
-local sniper = {}
-
-local PAGES = use("assets.dc_menu")
-local shared = use("assets.dc_shared")
-
---#region Text
-local TEXT = {
-	en = {
-		group = "Sniper", enable = "Assassinate Captains",
-		enable_tip = "With Training Scope, finish captains with Assassinate when playing manually. Autoplay uses its own ability switch.",
-	},
-	ru = {
-		group = "Снайпер", enable = "Применять по капитанам",
-		enable_tip = "В ручном режиме добивает капитанов ультой только с Training Scope. В автобое действует переключатель способности у бота.",
-	},
-}
-
-local language_code = PAGES.language
-local S = TEXT[language_code] or TEXT.en
---#endregion
-
---#region Menu
-local menu = PAGES.group(PAGES.fight, "Sniper")
-menu:ForceLocalization(language_code == "ru" and "Sniper  ·  Assassinate" or "Sniper  ·  Assassinate")
-local ui = {}
-ui.enable = menu:Find("Assassinate Captains") or menu:Switch("Assassinate Captains", true, "\u{f05b}")
-ui.enable:ForceLocalization(S.enable)
-ui.enable:ToolTip(S.enable_tip)
---#endregion
-
-local TAG = "dc_sniper"
-local fight=use("assets.dc_fight")
-local next_check=0
-
-function sniper.OnUpdate()
-    local play=scope.routines.play_switch
-    if not ui.enable:Get() or (play and play:Get()) or shared.level()~="camp"
-        or shared.in_airlock then return end
-    local t=os.clock()
-    if t<next_check then return end
-    next_check=t+0.1
-    local hero=Heroes.GetLocal()
-    if not hero or not Entity.IsAlive(hero) then return end
-    local name=NPC.GetUnitName(hero)
-    if name~="npc_dota_hero_sniper" and name~="npc_dota_hero_sniper_dc" then return end
-    local now=GameRules.GetGameTime()
-    if shared.player_driving and shared.player_driving(hero,now) then return end
-    if shared.dodging() or shared.dc_spotlight_active then
-        fight.sniper_evade(hero,now,TAG)
-        return
-    end
-    if fight.sniper_recheck(hero,now,TAG) then return end
-    if NPC.IsStunned(hero) or NPC.IsSilenced(hero) or NPC.IsChannellingAbility(hero)
-        or not fight.has_relic(hero,"training_scope") then return end
-    local ab=NPC.GetAbility(hero,"sniper_assassinate_dc") or NPC.GetAbility(hero,"sniper_assassinate")
-    if not ab or Ability.GetLevel(ab)<=0 or Ability.IsInAbilityPhase(ab)
-        or Ability.GetCooldown(ab)>0 or not Ability.IsCastable(ab,NPC.GetMana(hero)) then return end
-    local units=fight.enemies(hero,Entity.GetAbsOrigin(hero),math.max(3000,Ability.GetCastRange(ab) or 0)+(NPC.GetCastRangeBonus(hero) or 0))
-    local ctx=fight.context(hero,units,nil,TAG,true)
-    ctx.captains_only=true
-    fight.sniper_autocast(hero,ctx)
+local pages=scope.use("assets.dc_menu")
+local shared=scope.use("assets.dc_shared")
+local fight=scope.use("assets.dc_fight")
+local ru=pages.language=="ru"
+-- Keep the existing group and Sniper switch IDs for saved configurations.
+local menu=pages.group(pages.fight,"Sniper")
+menu:ForceLocalization(ru and "Ручная игра · добивание капитанов" or "Manual play · finish captains")
+local options={}
+local function add(key,label,id,relic,skill)
+	local option=menu:Find(id) or menu:Switch(id,key=="sniper","\u{f05b}")
+	option:ForceLocalization(label.." · "..skill)
+	local condition
+	if relic then
+		local item=relic:gsub("_"," "):gsub("(%a)([%w]*)",function(c,tail) return c:upper()..tail end)
+		if key=="windrunner" then item="Behemoth’s Sinew" end
+		condition=(ru and "Нужен сувенир " or "Requires ")..item.."."
+	else
+		condition=ru and "Axe прыгнет к капитану. Бот проверит траекторию и место приземления."
+			or "Axe will leap to the captain after checking the route and landing."
+	end
+	option:ToolTip((ru and "Только при выключенной автоигре и достаточном расчётном уроне. "
+		or "Only with autoplay off and enough predicted damage. ")..condition)
+	options[key]={toggle=option,relic=relic}
 end
+add("sniper","Sniper","Assassinate Captains","training_scope","Assassinate")
+add("axe","Axe","Cull Captains",nil,"Culling Blade")
+add("mirana","Mirana","Arrow Captains","moonlit_fletching","Sacred Arrow")
+add("windrunner","Windranger","Powershot Captains","behemoths_sinew","Powershot")
+add("hoodwink","Hoodwink","Sharpshoot Captains","squirrel_scope","Sharpshooter")
 
-return sniper
+local manual={}
+local TAG="dc_sniper"
+local next_check,next_cast,owner=0,0,nil
+local function reset()
+	if owner then fight.release_manual_aim(TAG) end
+	next_check,next_cast,owner=0,0,nil
+end
+manual.OnGameEnd=reset
+manual.OnPreReload=reset
+function manual.OnUpdate()
+	local play=scope.routines.play_switch
+	local state=scope.routines.session
+	if (play and play:Get()) or shared.level()~="camp" or shared.in_airlock or fight.brawl
+		or (state and (state.minigame or state.in_airlock or state.dialog)) then reset() return end
+	local t=shared.now()
+	if t<next_check then return end
+	next_check=t+0.1
+	local hero=Heroes.GetLocal()
+	if not hero or not Entity.IsAlive(hero) then reset() return end
+	if owner and owner~=hero then reset() end
+	local key=(NPC.GetUnitName(hero) or ""):gsub("^npc_dota_hero_",""):gsub("_dc$","")
+	local cfg=options[key]
+	if not cfg or not cfg.toggle:Get() then
+		if owner then reset() end
+		return
+	end
+	local now=GameRules.GetGameTime()
+	if shared.input_captured() or (shared.player_driving and shared.player_driving(hero))
+		or (shared.combo_held and shared.combo_held()) or (shared.native_minigame and shared.native_minigame()) then
+		if owner then fight.release_manual_aim(TAG) end
+		return
+	end
+	if shared.dodging() or shared.dc_spotlight_active or shared.dc_dodger_pending then
+		if key=="sniper" then fight.sniper_evade(hero,now,TAG)
+		elseif key=="hoodwink" then fight.hw_evade(hero,now,TAG) end
+		return
+	end
+	if key=="hoodwink" and fight.hw_charge(hero,now,TAG,nil,shared.danger_at) then return end
+	if key=="sniper" and fight.sniper_recheck(hero,now,TAG) then return end
+	if t<next_cast or NPC.IsStunned(hero) or NPC.IsSilenced(hero) or NPC.IsChannellingAbility(hero)
+		or (cfg.relic and not fight.has_relic(hero,cfg.relic)) then return end
+	if fight.finish_captain(hero,key,TAG) then owner,next_cast=hero,t+1 end
+end
+return manual
 end

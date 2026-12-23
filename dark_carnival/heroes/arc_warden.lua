@@ -1378,7 +1378,9 @@ function hb.arc_warden(hero, ctx, allow_fn)
 	-- 1) Tempest Double FIRST: summon immediately into active Magnetic Field or safe walkable flank!
 	local td = hb.find_ab(hero, {"arc_warden_tempest_double_dc", "arc_warden_tempest_double"}, allow_fn)
 	if td and not ctx.last_hit and not ctx.exit_rush and not ctx.dodge_pending
-		and (not ctx.wave_left or ctx.wave_left>2) and hb.ready_ok(hero,td,ctx,mild_limit) and near_d<=1550 then
+		and (not ctx.wave_left or ctx.wave_left>2) and hb.ready_ok(hero,td,ctx,mild_limit)
+		and (near_d<=1550 or (near_d<=1800 and not clone1 and #units>=3
+			and fight.has_relic(hero,"attunement_core") and not ctx.kiting)) then
 		if has(hb.ab_beh(td), B_NO_TARGET) and not has(hb.ab_beh(td), B_POINT) then
 			return hb.cast_nt(td, ctx)
 		end

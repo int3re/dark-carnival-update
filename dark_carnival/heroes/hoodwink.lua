@@ -134,22 +134,32 @@ local function acorn(hero,ctx,s,q,w,wr,r,t,net)
 	return ok,cp,inst
 end
 
-local function captain(u)
-	local name=u.name or NPC.GetUnitName(u.npc) or ""
-	return not (name:find("boss",1,true) or name:find("automaton",1,true) or name:find("roshan",1,true))
-		and (name:find("captain",1,true) or (NPC.IsConsideredHero and NPC.IsConsideredHero(u.npc) and not NPC.IsHero(u.npc)))
+local function scope_kill(hero,ctx,ss,u,range,speed,damage)
+	if not fight.captain_prey(u) then return false end
+	local hx,hy=origin(hero)
+	local prep=(Ability.GetCastPoint(ss,false) or 0.2)+value(ss,"max_charge_time",3)
+	local dx,dy,eta=hb.intercept(u,hx,hy,prep,speed,range)
+	if not dx then return false end
+	local before=hb.in_front(ctx,u,dx,dy,value(ss,"arrow_width",125),prep,speed,fight.elite)
+	local mult=math.max(0,1-value(ss,"pierce_hero_damage_reduction_pct",15)/100)
+	return hb.magic_finish(hero,u,damage*mult^before,eta)
 end
+
 local function shoot(hero,ctx,s,ss,t,lens)
 	if not hb.can_channel(ctx,440) or ctx.hp<0.48 then return false end
 	local hx,hy=origin(hero)
 	local range=value(ss,"arrow_range",3000)
 	local damage=value(ss,"max_damage",550+325*math.max(0,Ability.GetLevel(ss)-1))
 	local speed=value(ss,"arrow_speed",2200)
+	if ctx.captains_only then
+		damage=hb.listed_damage(ss,{"max_damage"})
+		if damage<=0 then return false end
+	end
 	local best,pick
 	for _,u in ipairs(ctx.units) do
 		if live(u) and not doomed(s,u,t) and dist(hx,hy,u.x,u.y)<=range then
-			local execute=lens and captain(u) and (u.hp or math.huge)<=hb.magic_hit(hero,u,damage)
-			if execute or ((u.big or u.hero) and scope.precious_ok(ctx)) then
+			local execute=lens and scope_kill(hero,ctx,ss,u,range,speed,damage)
+			if execute or (not ctx.captains_only and (u.big or u.hero) and scope.precious_ok(ctx)) then
 				local score=(execute and 100 or 0)+(u.weight or 1)-dist(hx,hy,u.x,u.y)/range
 				if not best or score>best then best,pick=score,u end
 			end
@@ -173,12 +183,25 @@ local function shoot(hero,ctx,s,ss,t,lens)
 		local charge=value(ss,"max_charge_time",3)
 		local start=t+(cp or 0)
 		s.released=nil
-		s.shot={at=t,tag=ctx.tag,pack=not pick,target=pick and pick.npc,expires=start+value(ss,"misfire_time",5)+0.4,
+		s.shot={at=t,tag=ctx.tag,captains_only=ctx.captains_only,pack=not pick,target=pick and pick.npc,expires=start+value(ss,"misfire_time",5)+0.4,
 			start=start,charge=charge,full=start+charge,speed=speed,range=range,width=value(ss,"arrow_width",125),
 			damage=damage,base=value(ss,"base_power",0.2),pierce=1-value(ss,"pierce_hero_damage_reduction_pct",15)/100,
 			dx=(x-hx)/d,dy=(y-hy)/d,turns=0,push=ctx.push==true}
 	end
 	return ok,cp,inst
+end
+
+function fight.finish_hoodwink(hero,ctx,ss)
+	local t=GameRules.GetGameTime()
+	if not hb.hw or hb.hw.hero~=hero or hb.hw.t>t then hb.hw={hero=hero} end
+	hb.hw.t=t
+	return shoot(hero,ctx,hb.hw,ss,t,true)
+end
+
+function fight.release_manual_aim(tag)
+	local s=hb.hw
+	if s and s.shot and s.shot.tag==tag then s.shot=nil end
+	if hb.sniper_aim and hb.sniper_aim.tag==tag then hb.sniper_aim=nil end
 end
 
 function hb.hoodwink(hero,ctx,allow)
@@ -283,7 +306,7 @@ local function aim(hero,pos,shot,units,t)
 	local best,pick,x,y
 	local remaining=math.min(0.55,math.max(0,shot.full-t))
 	for _,u in ipairs(units) do
-		if live(u) and not doomed(hb.hw,u,t) then
+		if live(u) and not doomed(hb.hw,u,t) and (not shot.captains_only or (u.npc==shot.target and fight.captain_prey(u))) then
 			local px,py=u.x,u.y
 			for i=1,2 do
 				px,py=projected(u,remaining+dist(pos.x,pos.y,px,py)/shot.speed)
@@ -370,11 +393,11 @@ local function enough(hero,pos,shot,units,t)
 	local found,all,important=false,true,false
 	for _,hit in ipairs(hits) do
 		local u=hit.u
-		local cap=captain(u)
+		local cap=fight.captain(u)
 		local major=cap or u.hero or u.big
 		local regen=NPC.GetHealthRegen and NPC.GetHealthRegen(u.npc) or 0
 		local hp=math.max(u.hp or 0,Entity.GetHealth(u.npc))+math.max(0,regen)*hit.flight
-		local lethal=hb.magic_hit(hero,u,raw*(major and 1 or 0.5))>=math.ceil(hp)
+		local lethal=hb.magic_hit(hero,u,raw*(major and 1 or 0.5))>=math.ceil(hp+hb.barriers(u.npc))
 		if u.npc==shot.target then
 			found=lethal
 			important=major
@@ -468,7 +491,7 @@ function fight.hw_charge(hero,t,tag,allow,danger)
 		hb.hoodwink_release(hero,pos,t,tag,shot.push,false,1,"lethal")
 		return true
 	end
-	if shot.full-t<0.45 then return true end
+	if shot.captains_only or shot.full-t<0.45 then return true end
 	local close={}
 	for _,u in ipairs(units) do
 		if dist(pos.x,pos.y,u.x,u.y)<=1350 then close[#close+1]=u end

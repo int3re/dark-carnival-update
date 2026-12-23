@@ -578,7 +578,7 @@ local function inv_eval_cast(hero, canon, ab, ctx, do_cast)
 			inv_record_cast(canon, ab, t)
 			return true, 0.05
 		end
-		return true, 94
+		return true, fight.has_relic(hero,"emberfall_gauntlets") and #units>=3 and 109 or 94
 	elseif canon == "invoker_chaos_meteor" then
 		local range = math.max(ab and Ability.GetCastRange(ab) or 700, 700) + bonus
 		local land=inv_valid_ab(ab) and scope.special(ab,{"land_time"}) or 0
@@ -612,7 +612,8 @@ local function inv_eval_cast(hero, canon, ab, ctx, do_cast)
 			invoker_mem.meteor_at = t
 			return true, 0.05
 		end
-		local prio = 88 + math.min(18, hits * 3) + ((t - (invoker_mem.tornado_at or -99) <= 2.3) and 14 or 0)
+		local side=fight.has_relic(hero,"meteoric_lodestone") and scope.hb.future_hits(units,x,y,525,dt) or 0
+		local prio = 88 + math.min(18,math.max(0,side-hits)*5) + math.min(18, hits * 3) + ((t - (invoker_mem.tornado_at or -99) <= 2.3) and 14 or 0)
 		return true, prio
 	elseif canon == "invoker_deafening_blast" then
 		local range = math.max(ab and Ability.GetCastRange(ab) or 1000, 950) + bonus
@@ -620,6 +621,8 @@ local function inv_eval_cast(hero, canon, ab, ctx, do_cast)
 		units=inv_grounded(units,hx,hy,t,dt,true)
 		local x, y, score, hits = fight.best_line(hx, hy, units, 250, math.min(range, 1100), 1100, 0.15, #units==#ctx.units and ctx.focus or nil)
 		if not x or hits <= 0 then return false, 0 end
+		local radial=fight.has_relic(hero,"resounding_gong")
+		if radial then hits=math.max(hits,(scope.hb.future_hits(units,hx,hy,math.min(range,950),0.35))) end
 		local post_meteor = (t - (invoker_mem.meteor_at or -99)) <= 2.4
 		local close_n = 0
 		for i = 1, #units do
@@ -634,7 +637,7 @@ local function inv_eval_cast(hero, canon, ab, ctx, do_cast)
 			inv_record_cast(canon, ab, t)
 			return true, 0.05
 		end
-		local prio = post_meteor and 112 or (peel and 85 or (70 + math.min(14, hits * 2)))
+		local prio = radial and hits>=4 and 116 or post_meteor and 112 or (peel and 85 or (70 + math.min(14, hits * 2)))
 		return true, prio
 	elseif canon == "invoker_emp" then
 		local ok_r, cr = false, 0
@@ -845,7 +848,20 @@ local function inv_eval_cast(hero, canon, ab, ctx, do_cast)
 		if ab then ok_r, cr = pcall(Ability.GetCastRange, ab) end
 		local range = math.max((ok_r and cr) or 1000, 950) + bonus
 		local u = fight.kite_unit(ctx,ab,hx, hy, units, range, 0, ctx.focus, true)
-		if not u or u.immune or NPC.HasModifier(u.npc, "modifier_invoker_cold_snap") or (not u.big and not u.hero and u.hp < attack_damage(hero) * 1.2) then return false, 0 end
+		local bounce=false
+		if not (ctx.boss_fight or ctx.kiting or (u and fight.elite(u))) and fight.has_relic(hero,"frostbound_compass") then
+			local best=attack_damage(hero)*2.5
+			for _,v in ipairs(units) do
+				if (v.hp or math.huge)<best and fight.volley_target(v,true) and not v.immune and dist(hx,hy,v.x,v.y)<=range
+					and not NPC.HasModifier(v.npc,"modifier_invoker_cold_snap")
+					and not NPC.HasModifier(v.npc,"modifier_invoker_cold_snap_dc")
+					and fight.expected_health(v,v.hp,t,0.25)>0 and scope.hb.future_hits(units,v.x,v.y,625,0.25)>=2 then
+					u,best,bounce=v,v.hp,true
+				end
+			end
+		end
+		if not u or u.immune or NPC.HasModifier(u.npc, "modifier_invoker_cold_snap")
+			or NPC.HasModifier(u.npc, "modifier_invoker_cold_snap_dc") or (not bounce and not u.big and not u.hero and u.hp < attack_damage(hero) * 1.2) then return false, 0 end
 		if do_cast and ab then
 			if inv_safe_cast_target(hero, ab, u.npc, push, ctx) then
 				pcall(mark, ab)
@@ -855,7 +871,7 @@ local function inv_eval_cast(hero, canon, ab, ctx, do_cast)
 			invoker_mem.fail_until[canon] = t+0.15
 			return false, 0
 		end
-		return true, ((u.big or u.hero) and 90 or 76)
+		return true, bounce and 103 or ((u.big or u.hero) and 90 or 76)
 	end
 	return false, 0
 end

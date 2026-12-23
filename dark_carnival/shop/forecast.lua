@@ -36,8 +36,8 @@ ui.build_mode=group:Find("Purchase Mode") or group:Combo("Purchase Mode",P.is_ru
 	{"Строгая мета","Адаптивная мета","Выживаемость","Максимальный урон","Фарм достижений","Пользовательская"} or
 	{"Strict meta","Adaptive meta","Survival","Maximum damage","Achievements","Custom"},1)
 ui.build_mode:ForceLocalization(tr("Режим закупки","Purchase mode"))
-ui.build_mode:ToolTip(tr("Нужны адаптивная сборка и мета. В обоих режимах меты закупка зависит от наличия и цены. Закреп сохраняет карточку. Оба режима ограничивают покупки выбранной сборкой героя и её компонентами. Для фарма включите покупки для достижений и сбор сувениров. В своём плане укажите до шести целей по порядку.",
-	"Requires adaptive builds and meta. Both meta modes buy by availability and price. Pins preserve cards. Both modes restrict purchases to the hero's build and its components. Enable achievement purchases and souvenir collection for farming. Custom mode accepts six ordered goals."))
+ui.build_mode:ToolTip(tr("Нужны адаптивная сборка и мета. В обоих режимах меты закупка зависит от наличия и цены. Закреп сохраняет карточку. Строгая мета следует выбранной ветке. У Legion Commander адаптивная мета также допускает Spell Prism из ветки Gladiators, Unite! при совпадении сапог и пяти предметов. Для фарма включите покупки для достижений и сбор сувениров. В своём плане укажите до шести целей по порядку.",
+	"Requires adaptive builds and meta. Both meta modes buy by availability and price. Pins preserve cards. Strict mode stays on the selected path. Adaptive mode also allows Legion Commander to finish Spell Prism from Gladiators, Unite! when boots and five items match. Enable achievement purchases and souvenir collection for farming. Custom mode accepts six ordered goals."))
 function B.build_mode() return modes[ui.build_mode:Get()+1] or "adaptive" end
 -- Only show a report group when it contains at least one current row.
 local rows,last,owner={},{},{}

@@ -36,7 +36,19 @@ function hb.kez(hero, ctx, allow_fn)
 
 	local eslash = hb.find_ab(hero, {"kez_echo_slash"}, allow_fn)
 	if eslash and hb.ready_ok(hero, eslash, ctx) then
-		local x, y, sc, hits = fight.best_line(hx, hy, units, 240, 620, 0, 0.25, ctx.focus)
+		local echo=fight.has_relic(hero,"resonant_uchigatana")
+		local x, y, sc, hits = fight.best_line(hx, hy, units, echo and 260 or 240, 620, 0, 0.25, ctx.focus)
+		if echo and x then
+			local d=math.max(1,dist(hx,hy,x,y))
+			local nx,ny=(x-hx)/d,(y-hy)/d
+			for _,u in ipairs(units) do
+				local dx,dy=u.x-hx+(u.vx or 0)*0.5,u.y-hy+(u.vy or 0)*0.5
+				local back=-(dx*nx+dy*ny)
+				if back>0 and back<=620 and math.abs(dx*ny-dy*nx)<=130 and fight.volley_target(u,true) then
+					hits=hits+1
+				end
+			end
+		end
 		if x and (hits >= 2 or sc >= 2.0 or ctx.mana >= 0.25) then
 			return hb.cast_pos(eslash, x, y, ctx)
 		end

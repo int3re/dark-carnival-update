@@ -713,7 +713,7 @@ local SPEED_KEYS = {"speed", "projectile_speed", "arrow_speed", "wave_speed", "d
 -- tree and clone spells, the revive-spot picker. Largo abilities: the Rhapsody/ult + song
 -- inputs are Rhapsody inputs; his Frogstomp/Lick/Croak go through largo_step's util block
 local SKIP = {"_stop$", "_release$", "_end$", "_cancel$", "^kunkka_return", "^kunkka_x_marks_the_spot", "return_chakram", "return_twisted_chakram", "^invoker_quas", "^invoker_wex",
-	"^invoker_exort", "^invoker_invoke", "ghost_walk", "^mirana_invis", "switch_weapons", "timber_chain", "minefield_sign",
+	"^invoker_exort", "^invoker_invoke", "ghost_walk", "^mirana_invis", "switch_weapons", "minefield_sign",
 	"companion_run", "crystal_clone", "^hoodwink_sharpshooter", "switch_stance", "^mirana_leap", "^dark_carnival_respawn$",
 	"keeper_of_the_light_recall", "largo_song", "amphibian_rhapsody", "bullbelly", "hotfeet", "island_elixir", "good_vibrations",
 	"mars_bulwark", "suicide_launch", "kez_shodo_sai", "nothl_projection_end", "tree_dance", "primal_spring",

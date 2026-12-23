@@ -142,9 +142,18 @@ function fight.legion_burst_items(hero, ctx, allow_fn, spell_enabled)
 	return fired, first_nm
 end
 
+local function relic_stats(hero,key)
+	local name="item_dark_carnival_relic_"..key
+	local mod=NPC.GetModifier and NPC.GetModifier(hero,"modifier_"..name)
+	local item=mod and mod~=true and Modifier.GetAbility and Modifier.GetAbility(mod) or NPC.GetItem(hero,name,true)
+	return function(field,base)
+		local v=hb.valid_ab(item) and special(item,{field})
+		return v and v>0 and v or base
+	end
+end
+
 local function eligible(u)
-	return u.visible ~= false and not u.decoy and not u.attack_only and not u.prio_destroy
-		and u.npc and Entity.IsEntity(u.npc) and Entity.IsAlive(u.npc) and not Entity.IsDormant(u.npc) and (u.hp or 1) > 0
+	return fight.volley_target(u,false) and not NPC.IsIllusion(u.npc)
 end
 
 -- A high weight, captain, ancient or lone hero does not make an encounter boss.
@@ -199,6 +208,10 @@ function fight.legion_rescue(hero, ctx, allow_fn, frontline, barrier_cost)
 	local best, score, urgent, info
 	local t=GameRules.GetGameTime()
 	local pyre=fight.has_relic(hero,"pyrebrand") and not ctx.exit_rush and not ctx.dodge_pending
+	local stats=pyre and relic_stats(hero,"pyrebrand")
+	local radius=pyre and stats("burn_radius",600) or 600
+	local regen=pyre and stats("max_health_regen_pct",1)*0.01 or 0
+	local factor=pyre and stats("burn_regen_pct",100)*0.01 or 0
 	local function consider(mate)
 		if not Entity.IsAlive(mate) or Entity.IsDormant(mate) or Entity.GetTeamNum(mate) ~= team
 			or (NPC.IsIllusion(mate) or fight.is_double(mate)) or NPC.HasState(mate, Enum.ModifierState.MODIFIER_STATE_OUT_OF_GAME) then return end
@@ -215,7 +228,7 @@ function fight.legion_rescue(hero, ctx, allow_fn, frontline, barrier_cost)
 		for _,u in ipairs(ctx.units or {}) do
 			if u.visible~=false and not (u.decoy or u.prio_destroy) and (u.hp or 1)>0 then
 				local d2=(x-u.x)^2+(y-u.y)^2
-				if d2<=600^2 then
+				if d2<=radius^2 then
 					contact=contact+1
 					if d2<=320^2 then close=close+1 end
 					if u.big or (u.npc and stage_boss(u)) then boss=true end
@@ -236,7 +249,10 @@ function fight.legion_rescue(hero, ctx, allow_fn, frontline, barrier_cost)
 		local pressure=math.min(4,hits)*0.12+math.min(0.5,loss)*1.6+math.min(4,close)*0.055
 		local rank=cc*5+(hp<=0.25 and 4 or 0)+(1-hp)+pressure
 		if cc==0 and not heal then rank=rank*0.25-1 end
-		if burn then rank=rank+math.min(6,contact)*0.025 end
+		if burn then
+			local per_sec=(NPC.GetHealthRegen and NPC.GetHealthRegen(mate) or 0)+Entity.GetMaxHealth(mate)*regen
+			rank=rank+math.min(0.35,math.min(6,contact)*math.max(0,per_sec)*factor/800)
+		end
 		if not best or rank>score then
 			best,score,urgent=mate,rank,cc>0 or hp<=0.25
 			info={hp=hp,hits=hits,cc=cc,contact=contact,burn=burn}
@@ -257,23 +273,23 @@ end
 
 -- Count actual predicted centers, without the hull allowance used for damaging spells.
 local function cluster(hero, units, radius, reach, delay)
+	local t=GameRules.GetGameTime()
 	local hx, hy = origin(hero)
 	local group = {}
 	for _, u in ipairs(units) do
-		if eligible(u) then
+		if eligible(u) and fight.expected_health(u,Entity.GetHealth(u.npc),t,delay)>0 then
 			group[#group+1] = {x=u.x+(u.vx or 0)*delay, y=u.y+(u.vy or 0)*delay,
-				vx=0, vy=0, hull=0, source=u,
+				vx=0, vy=0, hull=0,
 				weight=(u.name or ""):find("captain",1,true) and 2 or 1}
 		end
 	end
 	if #group == 0 then return end
 	local x,y,_,hits = fight.best_circle(hx,hy,group,radius,reach,0,nil,true)
 	if not x or hits == 0 then return end
-	local sx, sy, boss = 0, 0, false
+	local sx, sy = 0, 0
 	for _, p in ipairs(group) do
 		if dist(x,y,p.x,p.y) <= radius then
 			sx, sy = sx + p.x, sy + p.y
-			if hits == 1 then boss = stage_boss(p.source) end
 		end
 	end
 	-- Center the ring on the pack when that preserves every hit and our own margin.
@@ -281,36 +297,71 @@ local function cluster(hero, units, radius, reach, delay)
 	local scale = math.min(1, reach / math.max(1, dist(hx,hy,mx,my)))
 	mx, my = hx + (mx-hx)*scale, hy + (my-hy)*scale
 	for _, p in ipairs(group) do
-		if dist(x,y,p.x,p.y) <= radius and dist(mx,my,p.x,p.y) > radius then return x,y,hits,boss end
+		if dist(x,y,p.x,p.y) <= radius and dist(mx,my,p.x,p.y) > radius then return x,y end
 	end
-	return mx,my,hits,boss
+	return mx,my
 end
 
--- Odds in the event is centered on Legion. Count once at the cast point.
--- Weight and captain status do not turn a single creep into a pack.
-local function contact(hero,units,t,radius,delay)
-	local x,y=origin(hero)
-	local count,near,melee,first=0,0,false,nil
+-- Count survivors at impact and two later snapshots at the same cast centre.
+-- A moving pack is worth waiting for only if more enemies will still be alive.
+local function contact(hero,units,t,radius,delay,ctx,x,y)
+	if not x then x,y=origin(hero) end
+	local count,near,melee,boss,soon,later,edge=0,0,false,false,0,0,0
+	local rr=radius*radius
 	for _,u in ipairs(units) do
-		local dx,dy=u.x-x+(u.vx or 0)*delay,u.y-y+(u.vy or 0)*delay
+		local vx,vy=u.vx or 0,u.vy or 0
+		local dx,dy=u.x-x+vx*delay,u.y-y+vy*delay
 		local d2=dx*dx+dy*dy
-		if d2<=radius*radius and eligible(u)
-			and fight.expected_health(u,Entity.GetHealth(u.npc),t,delay)>0 then
-			count,first=count+1,first or u
-			if d2<=420*420 then near=near+1 end
-			if d2<=220*220 then melee=true end
+		if d2<=(radius+720)^2 and eligible(u) then
+			local hp=Entity.GetHealth(u.npc)
+			if d2<=rr and fight.expected_health(u,hp,t,delay)>0 then
+				count=count+1
+				if d2<=420*420 then near=near+1 end
+				if d2<=220*220 then melee=true end
+				local name=u.name or NPC.GetUnitName(u.npc) or ""
+				if not ctx.survival_wave and not name:find("captain",1,true)
+					and ((ctx.boss_fight and ctx.boss_u and ctx.boss_u.npc==u.npc)
+					or name=="npc_dota_boss_cogliacci" or name=="npc_dota_practice_cogliacci") then boss=true end
+			end
+			if d2>rr and d2<=(radius+240)^2 and dx*vx+dy*vy<=0 and not u.ranged
+				and fight.expected_health(u,hp,t,delay+0.55)>0 then edge=edge+1 end
+			if (dx+vx*0.55)^2+(dy+vy*0.55)^2<=rr and fight.expected_health(u,hp,t,delay+0.55)>0 then soon=soon+1 end
+			if (dx+vx*1.1)^2+(dy+vy*1.1)^2<=rr and fight.expected_health(u,hp,t,delay+1.1)>0 then later=later+1 end
 		end
 	end
-	return count,melee and near>=3,count==1 and stage_boss(first)
+	return count,melee and near>=3,boss,math.max(soon,later),edge,melee and near>=2
 end
 
--- Only deaths inside the ring pay out. Count live creeps at cast time,
--- keep Legion inside, and do not spend a long cooldown on a distant spawn.
+local function odds_worth(hero,ctx,n,boss,incoming,shield,edge)
+	if n==0 or (n==1 and not boss) then return false end
+	local urgent=shield and ctx.hp<=0.55 or ctx.exit_rush or (ctx.wave_left and ctx.wave_left<=1.5)
+	local need=urgent and 2 or (fight.has_relic(hero,"bronze_legion_emblem") and 4 or 3)
+	if not boss and n<need then return false end
+	-- Do not sacrifice a dense pack or an urgent barrier for one more creep.
+	local growing=incoming>n and (n<5 or incoming>=n+2)
+	-- Fresh spawns can have zero velocity during the first observation.
+	-- Bound the hold so a stuck or stationary group never starves Q.
+	if not urgent and n<7 and (growing or (not boss and n<=4 and edge>=2)) then
+		local t=GameRules.GetGameTime()
+		local w=hb.odds_wait
+		if not w or w.hero~=hero or t<w.last or t-w.last>1.3 then
+			w={hero=hero,start=t}
+			hb.odds_wait=w
+		end
+		w.last=t
+		if t-w.start<(growing and 1.15 or 0.55) then return false end
+	end
+	hb.odds_wait=nil
+	ctx.aim_log=" odds_targets="..n.." forecast="..incoming.." min="..need..(boss and " boss" or "")..(shield and " shield" or "")
+	return true
+end
+
 local function arena_plan(hero,ctx,ult,t,delay)
 	local r=special(ult,{"radius","arena_radius"})
 	if r<280 or r>1400 then r=625 end
 	local reach=math.max(0,math.min(hb.ab_range(hero,ult,500)-8,r-125))
-	local level=math.min(3,math.max(1,Ability.GetLevel(ult)))
+	local horn=fight.has_relic(hero,"commanders_warhorn")
+	local level=math.min(horn and 4 or 3,math.max(1,Ability.GetLevel(ult)))
 	local cap=special(ult,{"permanent_bonus_damage_max"})
 	local creep=special(ult,{"bonus_damage_per_unit"})
 	local captain=special(ult,{"bonus_damage_per_captain"})
@@ -323,6 +374,16 @@ local function arena_plan(hero,ctx,ult,t,delay)
 	local ending=not opening and ctx.wave_left and ctx.wave_left<=duration+3
 	local hx,hy=origin(hero)
 	local group,near={},0
+	local allies={}
+	if horn then
+		for _,mate in ipairs(fight.heroes()) do
+			if mate~=hero and Entity.GetTeamNum(mate)==Entity.GetTeamNum(hero) and Entity.IsAlive(mate)
+				and not Entity.IsDormant(mate) and not NPC.IsIllusion(mate) and not fight.is_double(mate) then
+				local ax,ay=origin(mate)
+				allies[#allies+1]={x=ax,y=ay}
+			end
+		end
+	end
 	local inner=r-42
 	local contact=math.min(500,inner)
 	for _,u in ipairs(ctx.units) do
@@ -359,8 +420,17 @@ local function arena_plan(hero,ctx,ult,t,delay)
 		if n<4 or close<3 then return false end
 		if opening and (n<8 or close<5) then return false end
 		if not ending and (gain<cap or (leaders==0 and n<6)) then return false end
-		picked={x=x,y=y,r=r,duration=duration,count=n,close=close,gain=gain,cap=cap}
-		return true
+		-- With Warhorn evaluate all legal centres. Trooper kills reward
+		-- allies inside this particular circle, even on equal-yield casts.
+		local friends=0
+		for _,a in ipairs(allies) do
+			if (a.x-x)^2+(a.y-y)^2<=inner^2 then friends=friends+1 end
+		end
+		local score=gain+friends*0.15+math.min(n,30)*0.004-dist(hx,hy,x,y)*0.000005
+		if not horn or not picked or score>picked.score then
+			picked={x=x,y=y,r=r,duration=duration,count=n,close=close,gain=gain,cap=cap,score=score}
+		end
+		return not horn
 	end
 	fight.best_circle(hx,hy,group,inner,reach,0,nil,false,nil,worth_casting)
 	return picked
@@ -375,14 +445,14 @@ function hb.legion(hero, ctx, allow_fn)
 	local beh=can_odds and hb.ab_beh(oo) or 0
 	local point=has(beh,B_POINT) and not has(beh,B_NO_TARGET)
 	local radius=can_odds and hb.radius(oo,600) or 600
-	local count,frontline,boss=0,false,false
+	local count,frontline,boss,incoming,edge,pressure=0,false,false,0,0,false
 	if can_odds or (ctx.hp>0.65 and ctx.hp<=0.82 and #units>=3) then
-		count,frontline,boss=contact(hero,units,t,radius,delay or 0.2)
+		count,frontline,boss,incoming,edge,pressure=contact(hero,units,t,radius,delay or 0.2,ctx)
 	end
 	frontline=frontline and ctx.hp<=0.82 and not ctx.dodge_only and not ctx.dodge_pending
 		and not ctx.exit_rush and not ctx.spotlight and (not ctx.wave_left or ctx.wave_left>1.5)
 	local barrier_cost
-	if frontline and can_odds and not point and ((NPC.HasShard and NPC.HasShard(hero))
+	if (frontline or (pressure and ctx.hp<=0.55)) and can_odds and not point and ((NPC.HasShard and NPC.HasShard(hero))
 		or NPC.HasModifier(hero,"modifier_item_aghanims_shard")
 		or NPC.HasModifier(hero,"modifier_item_aghanims_shard_consumed")) then
 		barrier_cost=Ability.GetManaCost(oo) or 0
@@ -413,10 +483,12 @@ function hb.legion(hero, ctx, allow_fn)
 
 	if can_odds then
 		if point then
-			local x,y,hits,solo_boss=cluster(hero,units,radius,hb.ab_range(hero,oo,900),delay)
-			if x and (hits>=2 or solo_boss) then return hb.cast_pos(oo,x,y,ctx) end
-		elseif count>=2 or boss then
-			ctx.aim_log=" odds_targets="..count..(barrier_cost and " shield" or "")
+			local x,y=cluster(hero,units,radius,hb.ab_range(hero,oo,900),delay)
+			if x then
+				local n,_,leader,more,outer=contact(hero,units,t,radius,delay,ctx,x,y)
+				if odds_worth(hero,ctx,n,leader,more,false,outer) then return hb.cast_pos(oo,x,y,ctx) end
+			end
+		elseif odds_worth(hero,ctx,count,boss,incoming,barrier_cost,edge) then
 			return hb.cast_nt(oo,ctx)
 		end
 	end

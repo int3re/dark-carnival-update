@@ -1484,7 +1484,7 @@ local function on_track_proj(data)
 	if not data or shared.in_airlock then return end
     if data.isAttack then
         -- Normal attacks never enter hazard avoidance. Only retain a recent
-        -- confirmed victim while a Static Charge carrier is in combat.
+        -- target for combat positioning, Static Charge and team shields.
         if shared.static_watch and gt_now()<=shared.static_watch then
             local a=data.target
             if a and Entity.IsEntity(a) and Entity.IsHero(a) and is_ally_npc(a)

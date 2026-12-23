@@ -607,7 +607,8 @@ end
 
 local function retry_swap(ps,t)
 	local n=math.min(4,ps.failures+1)
-	B.swap_retry[ps.idx]={failures=n,after=t+0.25*2^(n-1),src=ps.src}
+	B.swap_retry[ps.idx]={failures=n,after=t+0.25*2^(n-1),src=ps.src,
+		stash_block=ps.src>=9 and n>=2 and (use("assets.dc_shared").run_stage or "backstage") or nil}
 	local layout=B.box_layout
 	if layout and not ps.restore and ps.src<6 and ps.dst>=6 then
 		layout.failed=(layout.failed or 0)+1
@@ -749,7 +750,7 @@ function B.observe_swap(hero,stage,t)
 			slots[i+1]=item and Ability.GetName(item) or "-"
 		end
 		Log.Write(string.format("[Build] %.2f %s · режим %s · макс. HP %d · 1–6, Р1–3 [%s]",
-			t,stage,mode,hp,table.concat(slots,",")))
+			t,stage,mode.." · рюкзак "..(B.swap_custom and ui.auto_swap:Get() and "on" or "off"),hp,table.concat(slots,",")))
 		o.logged=hp
 	end
 	o.hp=hp
@@ -961,6 +962,17 @@ local function recover_layout(hero,t)
 	return misplaced or missing
 end
 
+-- Sale discounts on unfinished recipes do not measure their equipped stats.
+local function equip_score(name,item,prof,v,sockets)
+	local ok,price=pcall(Item.GetCost,item)
+	local cost=B.item_cost(name,ok and tonumber(price) or 0)
+	local value=B.keep_score(name,prof,v,nil)
+	if B.is_raw_component(name) or B.EARLY_JUNK[name] or B.SEMI_COMPONENTS[name] then
+		value=math.max(value,cost)
+	end
+	return value+(sockets or 0)
+end
+
 function B.try_swap_backpack(drain_only)
 	local enabled=not drain_only and B.swap_custom and selfplay_on()
 	-- Changing modes must still settle the moves started by our controller.
@@ -1024,7 +1036,7 @@ function B.try_swap_backpack(drain_only)
 				end
 				Log.Write(string.format("[Build] Убрал %s в рюкзак, слот %d",ps.bp_name,ps.dst))
 			else
-				Log.Write(string.format("[Build] Переложил %s из рюкзака в слот %d вместо %s",ps.bp_name,ps.dst,ps.old_name))
+				Log.Write(string.format("[Build] Переложил %s из %s в слот %d вместо %s",ps.bp_name,ps.src>=9 and "тайника" or "рюкзака",ps.dst,ps.old_name))
 			end
 			B.swap_retry[ps.idx]=nil
 		elseif t-ps.sent<(B.box_layout and 0.38 or 0.85) and (not cur or Ability.GetName(cur)==ps.old_name) then
@@ -1047,7 +1059,10 @@ function B.try_swap_backpack(drain_only)
 
 -- Check backpack slots 6..8 BEFORE reading Panorama grid so empty backpacks cost 0ms!
 	local bp_cands,restore,reserved,prefer={},nil,false,false
-	for slot=6,8 do
+	local shared=use("assets.dc_shared")
+	local backstage=auto and shared.in_airlock and not B.box_layout
+	local spare_pack
+	for slot=6,backstage and 14 or 8 do
 		local it=NPC.GetItemByIndex(hero,slot)
 		if it then
 			local name,idx=Ability.GetName(it),Entity.GetIndex(it)
@@ -1055,7 +1070,7 @@ function B.try_swap_backpack(drain_only)
 			local consumable=name=="item_moon_shard" or name=="item_aghanims_shard" or name=="item_ultimate_scepter_roshan"
 			local rule=B.swap_rule(name)
 			if not consumable and B.is_cap_item(name,it) and rule~=1 and rule~=4 and (not ui.equip_only:Get() or rule==3) then
-				local ready=not retry or t>=retry.after
+				local ready=not retry or (t>=retry.after and (not retry.stash_block or retry.stash_block~=(shared.run_stage or "backstage") or slot<9))
 				local candidate={slot=slot,item=it,name=name,equip=rule==3}
 				for _,dst in ipairs(free) do
 					local old=B.swap_origin[dst]
@@ -1064,11 +1079,12 @@ function B.try_swap_backpack(drain_only)
 						if ready and (not restore or old.seen>restore.seen) then restore={entry=candidate,dst=dst,seen=old.seen} end
 					end
 				end
-				if ready and (candidate.equip or (not B.is_raw_component(name) and not B.EARLY_JUNK[name])) then
+				if ready and (slot<9 or #free>0 or spare_pack) then
 					bp_cands[#bp_cands+1]=candidate
 					prefer=prefer or candidate.equip
 				end
 			end
+		elseif slot<9 then spare_pack=spare_pack or slot
 		end
 	end
 	local blocked=NPC.IsStunned(hero) or NPC.IsChannellingAbility(hero)
@@ -1156,7 +1172,9 @@ function B.try_swap_backpack(drain_only)
 	end
 	if B.box_layout then B.box_layout.clear=B.box_layout.clear or t end
 	if B.box_layout and t<(B.box_until or 0) then return end
+	local restoring=B.box_layout~=nil
 	if recover_layout(hero,t) then return end
+	if restoring and not restore then return end
 	if near or not auto then return end
 	if not restore and (reserved or #bp_cands==0) then B._swap_skip_sig=nil return end
 	if restore then
@@ -1166,7 +1184,15 @@ function B.try_swap_backpack(drain_only)
 	-- An empty slot must stay eligible even when the inventory signature
 	-- has not changed after a failed order or a second theft.
 	if #free>0 then B._swap_skip_sig=nil end
-	local inv_sig_sw = (B.inv_signature and B.inv_signature() or "") .. "@" .. tostring(B.socket_changed_at or 0)
+	local order={tostring(B.socket_changed_at or 0),tostring(shared.run_stage)}
+	for slot=0,5 do
+		local item=NPC.GetItemByIndex(hero,slot)
+		order[#order+1]=item and Entity.GetIndex(item) or "-"
+	end
+	for _,entry in ipairs(bp_cands) do
+		order[#order+1]=entry.slot.."="..Entity.GetIndex(entry.item)
+	end
+	local inv_sig_sw=table.concat(order,"@")
 	if B._swap_skip_sig == inv_sig_sw then return end
 
 	-- Scan main slots 0..5 FIRST (cheap C++ calls) so we skip Panorama read_grid(true) & combat scans when nothing is swappable!
@@ -1206,7 +1232,8 @@ function B.try_swap_backpack(drain_only)
 		if not (sh_sw and sh_sw.in_airlock) then
 			local fight_sw = use("assets.dc_fight")
 			local hpos = Entity.GetAbsOrigin(hero)
-			if fight_sw and fight_sw.enemies and hpos and #(fight_sw.enemies(hero, hpos, 1600) or {}) > 0 then
+			if shared.dc_dodger_pending or t<(shared.dodge_until or 0) or NPC.IsAttacking(hero)
+				or (fight_sw and fight_sw.enemies and hpos and #(fight_sw.enemies(hero, hpos, 1050) or {}) > 0) then
 				in_combat = true
 			end
 		end
@@ -1239,7 +1266,7 @@ function B.try_swap_backpack(drain_only)
 	for _, bc in ipairs(bp_cands) do
 		local is_offbuild_relic = ACH and ACH.is_relic and ACH.is_relic(bc.name) and not (v and v.path and v.path[bc.name]) and not B.plan_index(bc.name)
 		if bc.equip or has_empty_main or not is_offbuild_relic then
-			local k = B.keep_score(bc.name, prof, v, nil) + (sock_bonus[bc.slot] or 0) + (bc.equip and 1000000 or 0)
+			local k = equip_score(bc.name,bc.item,prof,v,sock_bonus[bc.slot]) + (bc.equip and 1000000 or 0)
 			local bc_cost = B.item_cost(bc.name, 0)
 			if not best_bp or k > best_bp.keep then
 				best_bp = {slot = bc.slot, item = bc.item, name = bc.name, keep = k, cost = bc_cost,
@@ -1271,8 +1298,9 @@ function B.try_swap_backpack(drain_only)
 				or (B.EARLY_JUNK and B.EARLY_JUNK[name] == true) or (mc < 2600 and (sock_filled[slot] or 0) == 0)
 			local dup_boot_swap = best_bp.boots and is_b and (sock_filled[slot] or 0) == 0
 			local rule=B.swap_rule(name)
-			if not is_aghs and (rule==0 or rule==4) and (best_bp.equip or is_weak_or_part or dup_boot_swap) then
-				local k = B.keep_score(name, prof, v, nil) + (sock_bonus[slot] or 0)
+			if not is_aghs and (rule==0 or rule==4)
+				and (best_bp.equip or ((is_weak_or_part or dup_boot_swap) and not (sock_filled[slot] and B.is_raw_component(best_bp.name)))) then
+				local k = equip_score(name,it,prof,v,sock_bonus[slot])
 				if best_bp.boots and boots_main>0 then
 					if is_b and (not worst_main or k < worst_main.keep) then
 						worst_main = {slot = slot, name = name, keep = k, cost = mc}
@@ -1285,7 +1313,7 @@ function B.try_swap_backpack(drain_only)
 			end
 		end
 	end
-	if not worst_main or (not best_bp.equip and worst_main.name ~= "<empty>" and (best_bp.keep < worst_main.keep + 500 or (best_bp.cost or 0) < 2400)) then
+	if not worst_main or (not best_bp.equip and worst_main.name ~= "<empty>" and best_bp.keep < worst_main.keep + math.max(150,worst_main.keep*0.15)) then
 		B._swap_skip_sig = inv_sig_sw
 		return
 	end
@@ -1293,6 +1321,12 @@ function B.try_swap_backpack(drain_only)
 	worst_main.item=NPC.GetItemByIndex(hero,worst_main.slot)
 	if worst_main.name=="<empty>" and worst_main.item then return end
 	if worst_main.name~="<empty>" and (not worst_main.item or Ability.GetName(worst_main.item)~=worst_main.name) then return end
+	-- Never send a worn item to the stash. Stage the upgrade in the backpack
+	-- and compare again after the engine confirms the move.
+	if best_bp.slot>=9 and worst_main.item then
+		if spare_pack then send_swap(hero,best_bp,{slot=spare_pack,name="<empty>"},t) end
+		return
+	end
 	send_swap(hero,best_bp,worst_main,t)
 end
 

@@ -415,7 +415,7 @@ local function next_skill(hero)
 			elseif name:find("^seasonal_") then
 				rank = nil
 			elseif train_skipped(name) then
-				-- never cast by us (Timber Chain, etc.): save the point for one we do
+				-- Reserve early ranks for skills the hero can use directly.
 				rank = h_lvl >= 12 and 950 or nil
 			elseif Ability.IsUltimate(ab) then
 				rank = 0

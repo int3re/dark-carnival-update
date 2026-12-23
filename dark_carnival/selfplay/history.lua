@@ -5,8 +5,9 @@ local group = pages.group(pages.autoplay, "Run History")
 group:ForceLocalization(ru and "История забегов" or "Run history")
 local enabled = group:Find("Record Runs") or group:Switch("Record Runs", false)
 enabled:ForceLocalization(ru and "Записывать забеги" or "Record runs")
-enabled:ToolTip(ru and "Последние пять забегов автоигры. Последний удар перед смертью может не совпадать с её причиной."
-	or "Last five autoplay runs. The last hit before death may not have caused it.")
+enabled:ToolTip(ru and "Последние пять забегов автоигры. История сохраняется локально при перезагрузке. Результат появляется после подтверждения матча. Последний удар может не быть причиной смерти."
+	or "Last five local autoplay runs, preserved on reload. Results require match confirmation. The last hit may not have caused death.")
+local shared=scope.use("assets.dc_shared")
 local section = "dc_int3re_runs"
 local rows = {}
 for i = 1, 5 do
@@ -16,12 +17,21 @@ end
 local clear = group:Find("Clear history") or group:Button("Clear history", function() end)
 clear:ForceLocalization(ru and "Очистить историю" or "Clear history")
 
+local function result_text(result)
+	if result=="win" then return ru and "Победа" or "Win" end
+	if result=="loss" then return ru and "Поражение" or "Loss" end
+end
 local function restore()
 	local any = false
 	for i, label in ipairs(rows) do
 		local text = Config.ReadString(section, "run" .. i, "")
 		local used = text ~= ""
-		if used then label:ForceLocalization(i .. "  ·  " .. text) end
+		if used then
+			local result=result_text(Config.ReadString(section,"result"..i,""))
+			local id=Config.ReadString(section,"id"..i,"")
+			label:ForceLocalization(i.."  ·  "..(result and result.." · " or "")..text)
+			label:ToolTip(id~="" and ("Match ID "..id) or "")
+		end
 		label:Visible(used)
 		any = any or used
 	end
@@ -31,15 +41,56 @@ restore()
 
 local history = {}
 local run, next_sample = nil, nil
+local function match_id()
+	if not GameRules.GetMatchID then return end
+	local ok,id=pcall(GameRules.GetMatchID)
+	if ok and tostring(id):match("^[1-9]%d*$") then return tostring(id) end
+end
+local function checkpoint()
+	if not run or not run.id then return end
+	Config.WriteString(section,"current",table.concat({run.id,run.hero,run.start,run.last,run.deaths,
+		run.stage,run.source or "",run.result or ""},"|"))
+	run.save_at=run.last+15
+end
+local function resume(id,hero,now)
+	if not id then return end
+	local raw=Config.ReadString(section,"current","")
+	local mid,key,start,last,deaths,stage,source,result=raw:match("^(%d+)|([%w_]+)|([^|]+)|([^|]+)|(%d+)|([^|]*)|([^|]*)|(%a*)$")
+	start,last,deaths=tonumber(start),tonumber(last),tonumber(deaths)
+	if id~=mid or key~=hero or not start or not last or start>last or now<last-1 or not deaths then return end
+	return {id=id,hero=hero,start=start,last=last,deaths=deaths,stage=stage,
+		source=source~="" and source or nil,result=result_text(result) and result or nil}
+end
 local function reset()
 	run, next_sample = nil, nil
 end
 clear:SetCallback(function()
 	reset()
-	for i = 1, 5 do Config.WriteString(section, "run" .. i, "") end
+	Config.WriteString(section,"current","")
+	for i=1,5 do
+		for _,key in ipairs({"run","id","result"}) do Config.WriteString(section,key..i,"") end
+	end
 	restore()
 end)
-enabled:SetCallback(function() if not enabled:Get() then reset() end end)
+enabled:SetCallback(function()
+	if not enabled:Get() then reset(); Config.WriteString(section,"current","") end
+end)
+
+-- The lobby can confirm a result before or after the game-end callback.
+-- Never infer a loss from the last death, a disconnect or a script reload.
+function shared.finish_run(id,result)
+	if not enabled:Get() or not result_text(result) or not id then return end
+	id=tostring(id)
+	if not id:match("^[1-9]%d*$") then return end
+	if run and run.id==id then run.result=result; checkpoint(); return end
+	for i=1,5 do
+		if Config.ReadString(section,"id"..i,"")==id then
+			Config.WriteString(section,"result"..i,result)
+			restore()
+			return
+		end
+	end
+end
 
 local function finish()
 	if not run then return end
@@ -48,16 +99,24 @@ local function finish()
 	local text = string.format("%s · %02d:%02d · %s · %s %d", run.hero, elapsed // 60,
 		elapsed % 60, run.stage, ru and "смертей" or "deaths", run.deaths)
 	if run.source then text = text .. (ru and " · удар " or " · hit ") .. run.source end
+	local id,result=run.id or "",run.result or ""
 	reset()
-	for i = 5, 2, -1 do
-		Config.WriteString(section, "run" .. i, Config.ReadString(section, "run" .. (i - 1), ""))
-	end
+	Config.WriteString(section,"current","")
+	if id=="" or Config.ReadString(section,"id1","")~=id then
+		for i=5,2,-1 do
+			for _,key in ipairs({"run","id","result"}) do
+				Config.WriteString(section,key..i,Config.ReadString(section,key..(i-1),""))
+			end
+		end
+	elseif result=="" then result=Config.ReadString(section,"result1","") end
+	Config.WriteString(section,"result1",result)
+	Config.WriteString(section,"id1",id)
 	Config.WriteString(section, "run1", text)
 	restore()
 end
 
 -- Only keep the last 16 observed hits for the current life. No unit
--- handles, player names or new persistent keys are needed.
+-- handles or player names go into the local history.
 local function active()
 	local state=scope.routines.session
 	return run and enabled:Get() and state and state.on
@@ -100,7 +159,7 @@ end
 function history.OnNpcDying(npc)
 	if active() and npc and npc==Heroes.GetLocal() then
 		local now=GameRules.GetGameTime()
-		if now>=run.last then death(now); run.last=now end
+		if now>=run.last and run.alive then death(now); run.last=now; checkpoint() end
 	end
 end
 
@@ -121,17 +180,29 @@ function history.OnUpdate()
 	if not hero then return end
 	local alive = Entity.IsAlive(hero)
 	if not run then
-		run = {hero = (NPC.GetUnitName(hero) or "?"):gsub("^npc_dota_hero_", ""),
-			start = now, last = now, alive = alive, stage = "—", deaths = 0}
+		local name=(NPC.GetUnitName(hero) or "?"):gsub("^npc_dota_hero_","")
+		local id=match_id()
+		run=resume(id,name,now) or {hero=name,id=id,start=now,last=now,stage="—",deaths=0}
+		run.alive=alive
 	end
 	if now<run.last then run.hits=nil end
 	run.last = now
-	if state.encounter and state.encounter ~= "" then run.stage = state.encounter end
-	if not alive then death(now) end
-	run.alive = alive
+	local changed=state.encounter and state.encounter~="" and run.stage~=state.encounter
+	if changed then run.stage=state.encounter end
+	local died=run.alive and not alive
+	if died then death(now) end
+	run.alive=alive
+	if changed or died or not run.save_at or now>=run.save_at then
+		run.id=run.id or match_id()
+		run.save_at=now+15
+		checkpoint()
+	end
 end
 
 history.OnGameEnd = finish
-history.OnPreReload = finish
+function history.OnPreReload()
+	if run and not run.id then run.id=match_id() end
+	if run and run.id and enabled:Get() then checkpoint() else finish() end
+end
 return history
 end

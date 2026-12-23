@@ -151,7 +151,7 @@ local function read_hud()
 		run.plate_lock_until = nil
 		run.nav_cache, run.nav_cache_n, run.path_ok_cache, run.ent_cache, run.walk_detour, run.walk_osc = nil, 0, nil, nil, nil, nil
 		run.opened_chests, run.chest_watch, run.chest_loot_until = {}, nil, nil
-		run.pickup_watch, run.pickup_skip_temp, run.pickup_skip, run.pickup_meta = nil, {}, {}, nil
+		plates.reset_drops()
 		run.chest_site,run.chest_detour,run.chest_opened,run.next_pickup_scan=nil,nil,nil,0
 		run.airlock_entry = hero and Entity.GetAbsOrigin(hero) or nil
 		run.last_al_pos = run.airlock_entry
@@ -200,7 +200,7 @@ local function read_hud()
 		run.last_boss_pos, run.boss_center_pt = nil, nil
 		run.front_boss, run.front_until = nil, nil
 		run.opened_chests, run.chest_watch, run.chest_loot_until = {}, nil, nil
-		run.pickup_watch, run.pickup_skip_temp, run.pickup_meta = nil, {}, nil
+		plates.reset_drops()
 		run.airlock, run.arrow, run.exit_cache, run.exit_last = nil, nil, nil, nil
 		run.last_exit_goal, run.to_exit_lock, run.exit_route, run.exit_push, run.exit_push_ban = nil, nil, nil, nil, nil
 		run.hold, run.hold_override, run.safe = nil, nil, nil
@@ -215,6 +215,7 @@ local function read_hud()
 		run.plate_avoid, run.plate_entered_at, run.plate_overlap_since = nil, nil, nil
 		run.escort_vip, run.escort_since, run.escort_rocks, run.escort_watch, run.escort_roam, run.escort_waiting = nil, nil, nil, nil, nil, nil
 		run.hurt_by, run.opt_yield_until,run.hit_at,run.pressure,run.heavy_melee = nil,nil,nil,nil,nil
+		shared.static_watch,shared.static_hits,run._unit_stat_c,run.hit_cleanup=nil,nil,nil,nil
 		if run.side_reset then run.side_reset() end
 		if run.sready_reset then run.sready_reset(run.encounter or "") end
 		if plates.get_scene_lists then plates.get_scene_lists(true) end
@@ -648,7 +649,7 @@ local function on_event(name, data)
 		run.last_boss_pos, run.boss_center_pt = nil, nil
 		run.front_boss, run.front_until = nil, nil
 		run.opened_chests, run.chest_watch, run.chest_loot_until, run.channel_wait = {}, nil, nil, nil
-		run.pickup_watch, run.pickup_skip_temp, run.pickup_meta = nil, {}, nil
+		plates.reset_drops()
 		run.outposts_cleared,run.obj_done=nil,nil
 		run.stage_start_at = now()
 		run.curtain_opened_at = run.stage_start_at
@@ -764,11 +765,22 @@ end
 function selfplay.OnEntityHurt(data)
 	fight.kunkka_damage(data)
 	if not data or not data.target or not Entity.IsEntity(data.target) or type(data.damage)~="number" or data.damage<=0 then return end
-	if run._is_legion and Entity.IsNPC(data.target) and NPC.IsHero(data.target)
+	if (run._is_legion or run._is_timber) and Entity.IsNPC(data.target) and NPC.IsHero(data.target)
 		and data.source and Entity.IsEntity(data.source) and not Entity.IsSameTeam(data.source,data.target) then
 		fight.press_hit(data.target,now(),data.damage)
 	end
 	local hidx = run._hero_idx
+	-- Melee attacks have no projectile. Share confirmed hits with the
+	-- pressure model, Static Charge and team shields.
+	if hidx and shared.static_watch and not data.ability and Entity.IsNPC(data.target) and NPC.IsHero(data.target)
+		and data.source and Entity.IsEntity(data.source) and Entity.IsNPC(data.source)
+		and not NPC.IsRanged(data.source) and not Entity.IsSameTeam(data.source,data.target) then
+		local t,hero=GameRules.GetGameTime(),Heroes.GetLocal()
+		if hero and t<=shared.static_watch and Entity.IsSameTeam(hero,data.target) and not NPC.IsIllusion(data.target) then
+			shared.static_hits=shared.static_hits or {}
+			shared.static_hits[Entity.GetIndex(data.source)]={source=data.source,unit=data.target,target_id=Entity.GetIndex(data.target),at=t}
+		end
+	end
 	if not hidx or Entity.GetIndex(data.target) ~= hidx then return end
 	if data.source and Entity.IsEntity(data.source) and Entity.IsNPC(data.source) then
 		local sidx = Entity.GetIndex(data.source)

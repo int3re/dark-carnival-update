@@ -765,6 +765,8 @@ function fight.largo_step(hero, ctx)
 			return "song"
 		end
 		local pack=(ctx.near_count or #ctx.units)>=2
+		if not pack and fight.has_relic(hero,"stomping_metronome") and not ctx.last_hit
+			and scope.hb.future_hits(ctx.units,hx,hy,400,0.3)>0 and ctx.mana>=0.35 then pack=true end
 		local resume=after and #ctx.units>0 and not (ctx.physical_only or ctx.last_hit or ctx.exit_rush or ctx.dodge_only)
 			and (bossish or #ctx.units>=2 or heavy>0 or (basic.hits or 0)>=2)
 		local want_song=urgent_heal or (not ctx.dodge_only and (travel or (not ctx.exit_rush and (bossish or hurt_team or pack or resume))))
@@ -873,13 +875,17 @@ function fight.largo_step(hero, ctx)
 					local u=best_enemy_for(frog,950)
 					if u and (not pressure or dist(hx,hy,u.x,u.y)<=440) then target,hits=u.npc,1 end
 				end
-				if hits and hits>0 and (prep or hits>=2 or pressure or bossish or (not want_song and heavy>0 and ctx.mana>=0.35)) then
+				local strength=hits==1 and not want_song and ctx.mana>=0.45 and fight.has_relic(hero,"frogling_flippers")
+					and Hero and Hero.GetStrengthTotal and Hero.GetStrengthTotal(hero)
+				if hits and hits>0 and (prep or hits>=2 or pressure or bossish or (strength and strength>=80)
+					or (not want_song and heavy>0 and ctx.mana>=0.35)) then
 					local held=cast(frog,target,x,y,hits)
 					if held then return "basic",held end
 				end
 			end
 			if not (pressure or ctx.breakout or ctx.kiting or ctx.hp<0.48 or (want_song and can_sing)) then
-				if available(croak) and (bossish or heavy>0) then
+				local chain=fight.has_relic(hero,"swan_song_score") and #ctx.units>=3
+				if available(croak) and (bossish or heavy>0 or chain) then
 					local flags=Ability.GetBehavior(croak,false) or 0
 					local targets=Ability.GetTargetTeam(croak,false) or 0
 					local ally_cast=has(flags,B_UNIT) and (not has(targets,TEAM_ENEMY_BIT) or has(targets,TEAM_FRIEND))
@@ -891,7 +897,9 @@ function fight.largo_step(hero, ctx)
 							if a.d<=spell_range(croak,800) and not has_croak_buff(a.npc) then
 								local near=fight.nearest(a.x,a.y,ctx.units)
 								local gap=near and dist(a.x,a.y,near.x,near.y) or math.huge
-								if gap<=650 and gap<best then target,best=a.npc,gap end
+								local victims=chain and scope.hb.future_hits(ctx.units,a.x,a.y,350,0.25) or 0
+								local score=gap-110*math.min(5,victims)
+								if gap<=650 and score<best then target,best=a.npc,score end
 							end
 						end
 						if not target and not has_croak_buff(hero) then target=hero end

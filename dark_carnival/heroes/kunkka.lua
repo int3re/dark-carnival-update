@@ -20,7 +20,7 @@ function fight.tide_cone(hero,point)
 	if n>0 then hb.tide_charged=ab end
 	if n<=0 and (hb.tide_charged==ab or (Ability.GetCooldown(ab) or 0)>0 or value(ab,"AbilityCharges",0)>0) then return end
 	local l=math.min(4,Ability.GetLevel(ab))
-	return {ab=ab,charges=n,delay=math.min(0.65,math.max(0,point or 0.3)),range=value(ab,"cleave_distance",525+125*l),
+	return {ab=ab,charges=n,cutlass=fight.has_relic(hero,"claddish_cutlass"),delay=math.min(0.65,math.max(0,point or 0.3)),range=value(ab,"cleave_distance",525+125*l),
 		first=value(ab,"cleave_starting_width",150),last=value(ab,"cleave_ending_width",450+50*l)}
 end
 
@@ -69,7 +69,7 @@ function fight.cleave_score(cone,units,target,hx,hy)
 			end
 		end
 	end
-	return count*7+major*8
+	return count*(cone.cutlass and 10 or 7)+major*8
 end
 
 -- Match local spell handles and event time. One cast can deal many ticks.
@@ -262,7 +262,19 @@ local function aim_torrent(hero,ctx,tor,hx,hy,plan)
 					break
 				end
 			end
-			if hits<2 and not important and (plan or ctx.mana<0.35) then return false end
+			if hits<2 and not important and (plan or ctx.mana<0.35) then
+				-- The small ship damages units along the way to Torrent.
+				if plan or not fight.has_relic(hero,"tiny_boat") then return false end
+				local dx,dy=x-hx,y-hy
+				local d2=math.max(1,dx*dx+dy*dy)
+				local extra=false
+				for _,v in ipairs(list) do
+					local rx,ry=v.x-hx,v.y-hy
+					local a=rx*dx+ry*dy
+					if a>0 and a<d2 and (rx*dy-ry*dx)^2<=90^2*d2 and (v.x-x)^2+(v.y-y)^2>r*r then extra=true; break end
+				end
+				if not extra then return false end
+			end
 			local ok,cp,inst=hb.cast_pos(tor,x,y,ctx)
 			if ok then
 				record(hero,tor,"Q",lead,x,y,hits)
@@ -335,7 +347,9 @@ local function combo(hero,ctx,allow,hx,hy,tor)
 					if fight.elite(u) then important=true end
 				end
 			end
-			if not important and (good<3 or not precious_ok(ctx)) then return end
+			local wheel=good==2 and fight.has_relic(hero,"captains_wheel")
+				and hb.future_hits(ctx.units,x,y,300,impact)>=2
+			if not important and ((good<3 and not wheel) or not precious_ok(ctx)) then return end
 			local ok,cp,inst=hb.cast_pos(ship,x,y,ctx)
 			if ok then
 				local receipt=record(hero,ship,"R",impact,x,y,good)
@@ -366,6 +380,18 @@ function hb.kunkka(hero, ctx, allow_fn)
 	if fired~=nil then return fired,cp,instant end
 
 	-- Torrent Storm (Scepter AoE on big pack/boss)
+	-- X in this event forces a return. Never anchor a retreat, objective
+	-- run, boss dodge or a position under pressure.
+	if ctx.kiting and not (ctx.dodge_pending or ctx.breakout or ctx.trapped or ctx.spotlight or ctx.boss_fight or ctx.no_dash)
+		and ctx.hp>=0.75 and ctx.mana>=0.45 and ctx.wave_left and ctx.wave_left>12
+		and ctx.danger_fn and (ctx.danger_fn(hx,hy) or 0)<=0.1 and NPC.IsRunning(hero)
+		and fight.has_relic(hero,"sea_legs") and not NPC.HasModifier(hero,"modifier_kunkka_x_marks_the_spot_dc")
+		and hb.enemies_in(units,hx,hy,320)==0 and hb.enemies_in(units,hx,hy,800)>=3 then
+		local mark=hb.find_ab(hero,{"kunkka_x_marks_the_spot_dc"},allow_fn)
+		if mark and scope.has(hb.ab_beh(mark),scope.B_NO_TARGET) and hb.ready_ok(hero,mark,ctx) then
+			return hb.cast_nt(mark,ctx)
+		end
+	end
 	local ts = hb.find_ab(hero, {"kunkka_torrent_storm"}, allow_fn)
 	if ts and not ctx.dodge_pending and (not ctx.wave_left or ctx.wave_left>2)
 		and hb.ready_ok(hero,ts,ctx) and precious_ok(ctx) then

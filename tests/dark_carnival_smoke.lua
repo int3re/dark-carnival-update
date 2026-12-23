@@ -60,6 +60,7 @@ local function inspected_session()
             elseif path == "selfplay/tactics" then api.arena, api.match = scope.spot, scope.run
             elseif path == "lobby/event" then api.inspect = scope
             elseif path == "shared/combo" then api.combo = result
+            elseif path == "shared/sniper" then api.manual = result
             elseif path == "shared/helpers" then api.boxes = result
             elseif path == "modern/updater" then api.stage, api.updater, api.releases = result.stage, result, scope.releases end
             return result
@@ -4087,6 +4088,47 @@ local function shopChecks3898()
                 eul.pinned,eul.parts,eul.kind,eul.cost=false,nil,"offer",2080
                 assert(B.shop_gain(eul,bag,c)>2080,"discounted Eul's skipped")
             end
+            do
+                setup("legion_commander")
+                s.ui.build_mode:Set(1)
+                local odds
+                for _,route in ipairs(B.meta_routes.legion_commander) do
+                    if route.prefix=="legion_commander_overwhelming_odds" then odds=route end
+                end
+                local bag={counts={item_phase_boots=1,item_ristuls_devotion=1,item_greater_crit=1,item_echo_sabre=1,item_assault=1},
+                    equipped={},money=4686,free=1,bp_free=3,backpack={}}
+                local c=context("legion_commander",assert(odds),bag,11)
+                local pers={item="item_pers",slot=2,cost=1400,mult=1,parts={{item="item_ring_of_health",price=700},
+                    {item="item_void_stone",price=700}},worth=function() return 1 end}
+                c.six=B.plan_six(c,bag,{pers})
+                c.plan,c.vector,c.view,c.prof.w,c.prof.effect={},{},{},{},{}
+                assert(B.prism_step(c,pers) and B.plan_allows(c,pers) and B.shop_gain(pers,bag,c)>1400,
+                    "LC: skipped Perseverance with an open Prism finish")
+                assert(c.six.required.item_ring_of_health and c.six.required.item_void_stone)
+                local previous=B.send_lock_item
+                for _,visit in ipairs({{832,1,"legion_commander_moment_of_courage"},{1002,1,odds.prefix},{1224,6,odds.prefix}}) do
+                    local branch
+                    for _,r in ipairs(B.meta_routes.legion_commander) do if r.prefix==visit[3] then branch=r end end
+                    local early={counts={item_boots=1},equipped={},money=visit[1],free=5,bp_free=3,backpack={}}
+                    local path=context("legion_commander",assert(branch),early,visit[2])
+                    pers.pinned,pers.defer=nil,nil
+                    path.six=B.plan_six(path,early,{pers})
+                    sh.offers,sh.counts,sh.state,sh.strategy={pers},early.counts,early,path
+                    s.ui.auto_pin:Set(true)
+                    by.pin_next,by.pin_tries=0,{}
+                    B.send_lock_item=function(slot,id,want) assert(slot==2 and want and id=="item_pers"); return true end
+                    assert(B.manage_pins(visit[1]) and pers.pinned,"LC: failed to pin at "..visit[1])
+                end
+                B.send_lock_item=previous
+                pers.pinned=nil
+                bag.counts.item_pers=1
+                c.six=B.plan_six(c,bag,{})
+                assert(B.prism_step(c,{item="item_dc_quickening_charm"}) and not B.prism_step(c,pers),"LC: lost Prism on refresh")
+                bag.counts.item_pers=nil
+                s.ui.build_mode:Set(0)
+                c.six=B.plan_six(c,bag,{pers})
+                assert(not B.plan_allows(c,pers),"LC: strict mode crossed routes")
+            end
             setup("crystal_maiden")
             for mode=0,1 do
                 s.ui.build_mode:Set(mode)
@@ -5702,6 +5744,51 @@ local function heroChecks3897()
     Ability.CastPosition=function(a,p) used,where=a,p end
     Ability.CastTarget=function(a,u) used,who=a,u end
     do
+        local checkpoint=world.t
+        local function creep(x,y)
+            local e=unit(x,750)
+            e.y,e.npc.pos.y=y,y
+            e.name,e.npc.name,e.elite,e.weight="npc_dota_frog_melee_creep","npc_dota_frog_melee_creep",false,1
+            return e
+        end
+        local pair={creep(160,0),creep(-160,0)}
+        local function dispatch(key,spell,relic,pack,more)
+            equip(key,spell)
+            if relic then hero.mods["modifier_item_dark_carnival_relic_"..relic]=true end
+            local ctx=f.context(hero,pack,pack[1],"dc_hero_probe",false)
+            if more then more(ctx) end
+            hb.DISPATCH[key](hero,ctx)
+            world.t=world.t+0.5
+            return used
+        end
+        local armor=ability("shredder_reactive_armor_dc")
+        assert(not dispatch("shredder",armor,nil,pair))
+        assert(dispatch("shredder",armor,"barbed_plate",pair)==armor)
+        local echo=ability("kez_echo_slash",{behavior=B_POINT})
+        local function low(ctx) ctx.mana=0.20 end
+        assert(not dispatch("kez",echo,nil,pair,low))
+        assert(dispatch("kez",echo,"resonant_uchigatana",pair,low)==echo,"Kez missed reverse slash")
+        local pulse=ability("void_spirit_resonant_pulse_dc")
+        local function shield() hero.mods.modifier_void_spirit_resonant_pulse_physical_buff=true end
+        assert(dispatch("void_spirit",pulse,nil,pair,shield)==pulse)
+        assert(not dispatch("void_spirit",pulse,"reverberating_gloves",pair,shield),"overwrote attack speed shield")
+        local spear=ability("mars_spear_dc",{range=1100,behavior=B_POINT})
+        local burst={creep(990,0),creep(1010,350),creep(1020,-370)}
+        assert(not dispatch("mars",spear,nil,burst))
+        assert(dispatch("mars",spear,"boomstick",burst)==spear,"Mars ignored end burst")
+        local sword=ability("kunkka_tidebringer_dc")
+        equip("kunkka",sword)
+        local cone=assert(f.tide_cone(hero,0.2))
+        hero.mods.modifier_item_dark_carnival_relic_claddish_cutlass=true
+        local charged=assert(f.tide_cone(hero,0.2))
+        local line={pair[1],burst[1]}
+        burst[1].x=540
+        assert(f.cleave_score(charged,line,line[1],0,0)>f.cleave_score(cone,line,line[1],0,0))
+        for _,list in ipairs({pair,burst}) do for _,u in ipairs(list) do u.npc.alive=false end end
+        world.t=checkpoint
+        io.stdout:write("Barbed Plate, reverse Echo Slash, Pulse barrier, Boomstick and Tidebringer OK\n")
+    end
+    do
         local ps=ability("windrunner_powershot_dc",{behavior=B_POINT,range=3000,cast_point=0,mana_cost=90,specials={arrow_speed=3000,arrow_range=3000}})
         equip("windrunner",ps)
         hero.mods.modifier_item_dark_carnival_relic_behemoths_sinew=true
@@ -5893,6 +5980,7 @@ local function heroChecks3897()
         local picked={}
         Enum.UnitOrder.DOTA_UNIT_ORDER_PICKUP_RUNE=code or 114
         local a,b=npc("rune",2,65,0),npc("rune",2,80,0)
+        a.class,b.class="CDOTA_Item_Rune","C_DOTA_Item_Rune"
         Runes={GetAll=function() return {a,b} end}
         Player.PrepareUnitOrders=function(_,ord,target)
             assert(ord==Enum.UnitOrder.DOTA_UNIT_ORDER_PICKUP_RUNE)
@@ -5903,6 +5991,37 @@ local function heroChecks3897()
         assert(play.plates.grab_nearby_rune(hero,98,opts) and picked[1]==a,"first rune")
         world.t=world.t+0.29
         assert(play.plates.grab_nearby_rune(hero,98,opts) and picked[2]==b,"second rune")
+        local function grab(dt)
+            world.t=world.t+dt
+            return play.plates.grab_nearby_rune(hero,98,opts)
+        end
+        for i=1,4 do assert(grab(0.40),"alternating pickup budget") end
+        assert(not grab(0.70),"rune backoff")
+        for i=1,6 do assert(grab(i==1 and 2.5 or 0.40),"retry rune once") end
+        assert(not grab(3.2),"stale rune loop")
+        local c=npc("rune",2,35,0,{class=a.class})
+        world.by_idx[c.idx]=nil
+        c.idx,world.by_idx[a.idx]=a.idx,c
+        Runes.GetAll=function() return {a,b,c} end
+        assert(grab(0.4) and picked[#picked]==c,"new rune with same entity index")
+        local r=npc("regen",2,95,0,{class=a.class})
+        local orig,old_danger,all=Rune,play.shared.danger_at,f.entities
+        Rune={GetRuneType=function(e) return e==r and 4 or 0 end}
+        hero.hp=hero.max_hp*0.65
+        Runes.GetAll=function() return {c,r} end
+        assert(grab(0.80) and picked[#picked]==r,"regeneration before closer damage rune")
+        opts.regen=true
+        play.shared.danger_at=function(x,y) return x>80 and 1 or 0 end
+        assert(not grab(0.80),"dangerous regeneration path")
+        play.shared.danger_at=old_danger
+        Runes.GetAll=function() return {} end
+        f.aw_rune_spawn_t=world.t
+        f.entities=function() return {r} end
+        play.shared.dc_dodger_pending=true
+        assert(not grab(0.4),"dodge preempted by a rune")
+        play.shared.dc_dodger_pending=nil
+        assert(grab(0.4) and picked[#picked]==r,"summoned rune entity fallback")
+        Rune,f.entities,hero.hp=orig,all,hero.max_hp
         Runes,Player.PrepareUnitOrders,Enum.UnitOrder.DOTA_UNIT_ORDER_PICKUP_RUNE=prev,issue,code
         io.stdout:write("4.1.4: Arc field pressure, clone, overlap, melee and pursuit OK\n")
     end
@@ -17920,6 +18039,8 @@ local function regressions3854()
             {"kez","kraws_old_faithful","grappling_claw","raptor_dance"},
             {"kez","shadowhawks_charm","ravens_veil"},
             {"shredder","barbed_plate","reactive_armor","chakram"},
+            {"shredder","lifeline_chain","timber_chain"},
+            {"shredder","whirlwind_rig","timber_chain","whirling_death"},
             {"muerta","veilwalkers_shroud","pierce_the_veil"},
             {"techies","bombastic_ordnance","land_mines"},
             {"sniper","training_scope","assassinate"},
@@ -17974,6 +18095,13 @@ local function regressions3854()
             run.encounter,run.objectives=old,{Survive=false}
         end
         prize()
+        do
+            hero.name,hero.level,hero.mods="npc_dota_hero_shredder_dc",3,{}
+            local w=ability("shredder_timber_chain_dc",{level=1})
+            hero.abilities={[1]=w,[w.name]=w}
+            run.last_train,run.train_blocked=nil,{}
+            next_train(w)
+        end
         do
             hero.name,hero.level,hero.mods="npc_dota_hero_marci_dc",2,{}
             local w=ability("marci_companion_run_dc",{level=0})
@@ -18429,6 +18557,27 @@ local function regressions3852()
         assert(equip.src==7 and equip.dst==5 and hero.items[5]==mithril,"replace weak item only")
         swap(0.18)
         assert(hero.items[0]==agh and hero.items[1]==force and hero.items[2]==pipe and hero.items[3]==blood)
+        do
+            ui.equip_only:Set(false)
+            local shared=play.use("assets.dc_shared")
+            local before=shared.in_airlock
+            shared.in_airlock=false
+            hero.items={[0]=ability("item_phase_boots"),ability("item_echo_sabre"),ability("item_lesser_crit"),
+                ability("item_assault"),ability("item_buckler"),ability("item_blades_of_attack"),ability("item_demon_edge")}
+            local edge=assert(swap(0.5),"inactive Demon Edge")
+            assert(edge.src==6 and edge.dst>=4 and edge.dst<=5,"lost core item or boots")
+            assert(not swap(0.3),"backpack ping pong")
+            hero.items[5],hero.items[6]=nil,ability("item_blades_of_attack")
+            assert(swap(0.4).dst==5,"ignored component with free slot")
+            swap(0.4)
+            hero.items[9]=ability("item_satanic")
+            assert(not swap(0.4),"accessed stash mid-wave")
+            shared.in_airlock=true
+            local staged=assert(swap(0.4),"stash left full upgrade behind")
+            assert(staged.src==9 and staged.dst==6 and not hero.items[9],"put worn gear in the stash")
+            assert(swap(0.4).src==6 and not swap(0.4),"stash promotion not confirmed")
+            shared.in_airlock=before
+        end
         ui.swap_mode:Set(2)
         assert(not ui.equip_only:Visible() and not B.swap_custom and not native:Get())
         hero.items={}
@@ -24967,6 +25116,100 @@ local function regressions386()
     assert(recalled and reason=="mana" and captured.ab==back,"recall reserve")
     hero.mana=hero.max_mana
     hero.abilities={}
+    do
+        -- Timbersaw at full HP with Lifeline Chain. A second ally can be
+        -- the best anchor even when the first is closer or has less HP.
+        local old,items=hero.mods,hero.items
+        local a,b=world.allies[1],world.allies[2]
+        local pa,pb,ha,hb=a.pos,b.pos,a.hp,b.hp
+        local barrier="modifier_item_dark_carnival_relic_lifeline_chain_barrier"
+        local relic="item_dark_carnival_relic_lifeline_chain"
+        local pair={unit(500,120),unit(630,-125)}
+        a.pos,a.hp,b.pos=Vector(-290,0,128),500,Vector(690,0,128)
+        hero.mods,hero.items={},{[relic]=ability(relic)}
+        hero.abilities={[1]=chain,[chain.name]=chain,[whirl.name]=whirl,[saw.name]=saw}
+        assert(fight.hero_spells(hero)[1]==chain and not fight.skipped(chain.name),"W missing from combo list or skill order")
+        assert(act(pair) and captured.ab==chain and captured.arg.x==690,"full HP frontline barrier before saw")
+        chain.behavior=B_POINT+B_UNIT
+        assert(act(pair) and captured.ab==chain and captured.arg==b,"live unit target flag")
+        assert(act(pair,hazard) and captured.ab~=chain,"do not cross a hazard for Lifeline")
+        assert(act(pair,nil,nil,function(ab) return ab~=chain end) and captured.ab~=chain,"W toggle")
+        hero.abilities={[1]=chain,[chain.name]=chain}
+        local distant={unit(1010,350)}
+        assert(not act(distant),"no shield for idle ally")
+        fight.press_hit(a,world.t+1,100)
+        assert(act(distant) and captured.arg==a,"save recently hit ally even without nearby melee")
+        a.mods[barrier]=true
+        assert(not act(distant),"do not refresh a live ally shield")
+        a.mods[barrier]=nil
+        world.t=world.t+2
+        assert(not act(distant),"expired pressure")
+        b.mods.modifier_arc_warden_tempest_double=true
+        assert(not act(pair),"no hook to a clone")
+        b.mods.modifier_arc_warden_tempest_double=nil
+        local key
+        for path,w in pairs(widgets) do if path:find("/Combo/Combo Key$") then key=w end end
+        local enemies=fight.enemies
+        fight.enemies=function() return pair end
+        assert(key).down=true
+        captured={}
+        world.t=world.t+1
+        api.combo.OnUpdate()
+        assert(captured.ab==chain and captured.arg==b,"Timber manual combo missing W")
+        local picker
+        for path,w in pairs(widgets) do if path:find("/Combo/Combo Abilities$") then picker=w end end
+        assert(picker):Set(chain.name,false)
+        captured={}
+        world.t=world.t+1
+        api.combo.OnUpdate()
+        assert(not captured.ab,"manual combo bypassed W toggle")
+        picker:Set(chain.name,true)
+        key.down,fight.enemies=false,enemies
+        chain.behavior=B_POINT
+        b.move_to=Vector(1000,0,128)
+        assert(act(pair) and captured.arg.x>690 and captured.arg.x<=1050,"leading running ally")
+        b.move_to=nil
+        assert(not fight.cast_spell(chain,fight.context(hero,pair,pair[1],"dc_combo",true)),"unsafe generic W")
+        hero.items={}
+        assert(not act(pair),"ally targeting requires Lifeline")
+        hero.mods.modifier_dark_carnival_relic_lifeline_chain=true
+        a.pos,b.pos=Vector(-1400,0,128),Vector(1350,0,128)
+        trees={npc("oak",0,0,420)}
+        local crowd={unit(200,0),unit(250,0),unit(310,0)}
+        hero.abilities[whirl.name]=whirl
+        local function kite(opts)
+            world.t=world.t+1
+            captured={}
+            local ctx=combat(crowd)
+            ctx.kiting,ctx.trapped=true,true
+            for k,v in pairs(opts) do ctx[k]=v end
+            fight.hero_brain_step(hero,ctx)
+            return captured.ab,ctx.aim_log
+        end
+        local w,why=kite({landing_safe=function(_,x,y,eta)
+            return x==0 and y<420 and y>300 and eta>0.6
+        end})
+        assert(w==chain and why:find("chain=barrier",1,true),"kite out to safe tree with barrier before Q")
+        assert(kite({landing_safe=function() return false end})~=chain,"unsafe landing")
+        assert(kite({dodge_pending=true})~=chain and kite({exit_rush=true})~=chain,"respect dodge and exit")
+        hero.states[Enum.ModifierState.MODIFIER_STATE_ROOTED]=true
+        assert(kite({})~=chain,"rooted")
+        hero.states[Enum.ModifierState.MODIFIER_STATE_ROOTED]=nil
+        hero.mods[barrier]=true
+        assert(kite({})~=chain,"active barrier without damage")
+        hero.mods,hero.items=old,items
+        hero.abilities={[1]=chain,[chain.name]=chain,[saw.name]=saw}
+        trees={npc("oak",0,900,0)}
+        assert(act(pair) and captured.ab==chain and captured.arg.x==900,"use tree before Chakram")
+        trees={npc("oak",0,690,0)}
+        local ends={unit(670,270),unit(670,-270)}
+        assert(not act(ends),"ordinary chain misses")
+        hero.mods.modifier_item_dark_carnival_relic_whirlwind_rig=true
+        assert(act(ends) and captured.ab==chain,"Whirlwind Rig on arrival")
+        hero.mods.modifier_item_dark_carnival_relic_whirlwind_rig=nil
+        a.pos,b.pos,a.hp,b.hp=pa,pb,ha,hb
+        hero.abilities,trees={},{}
+    end
     local flame=equip("shredder_flamethrower",{cast_point=0})
     assert(not act({unit(-200,0,true)}) and act({boss}) and captured.ab==flame,"flame direction")
     hero.abilities={}
@@ -25038,6 +25281,224 @@ local function regressions386()
 end
 
 local function regressions382()
+    do
+        language_ru=false
+        widgets,orders,commands,config,requests={},{},{},{},{}
+        world.in_game,world.level,world.hud,world.t=true,"camp",nil,300
+        world.state=Enum.GameState.DOTA_GAMERULES_STATE_GAME_IN_PROGRESS
+        build_match()
+        local _,api=inspected_session()
+        local play,run,hero=api.play,api.match,world.hero
+        local f=play.fight
+        play.ui.enable:Set(true)
+        run.on,run.in_airlock,run.encounter,run.objectives=true,false,"combat_11_undying",{Survive=false}
+        hero.hp,hero.max_hp,hero.pos,hero.mods,hero.abilities,hero.items=906,3028,Vector(0,0,128),{},{},{}
+        hero.name,hero.ranged,hero.attack_range="npc_dota_hero_legion_commander",false,150
+        local e=npc("npc_dota_frog_melee_creep",3,1082,0,{hp=900})
+        local u={npc=e,name=e.name,x=1082,y=0,z=128,vx=0,vy=0,hp=900,visible=true,hull=24,weight=1,reach=160,threat=1}
+        local units={u}
+        f.enemies=function() return units end
+        f.entities=function() return {} end
+        for _,ally in ipairs(world.allies) do if ally~=hero then ally.pos=Vector(0,1250,128) end end
+        local dest=play.recover_wave(hero,units,hero.pos,u,world.t,0.3)
+        assert(dest and dest.y>0 and dest:Length2D()<=321,"recover: no short step toward allies")
+        play.shared.danger_at=function() return 1 end
+        assert(not play.recover_wave(hero,units,hero.pos,u,world.t,0.3),"recover: crossed a hazard")
+        play.shared.danger_at=nil
+        play.shared.dc_dodger_pending={free_window=0}
+        assert(not play.recover_wave(hero,units,hero.pos,u,world.t,0.3),"recover: replaced dodge")
+        play.shared.dc_dodger_pending=nil
+        run.task,run.next_order,run.next_think,run.last_move,hero.move_to="retreat",0,0,nil,nil
+        world.t=world.t+3
+        play.combat_step(hero,units)
+        assert(hero.move_to and hero.move_to.y>0 and run.task~="retreat","recover: stuck in retreat "..tostring(run.task))
+        local foe=npc("npc_dota_frog_melee_creep",3,120,0,{hp=60})
+        local v={npc=foe,name=foe.name,x=120,y=0,hp=60,visible=true,hull=24,weight=1}
+        units[2]=v
+        u.x,u.npc.pos=340,Vector(340,0,128)
+        for _,pair in ipairs({{"hoodwink","seed_repeater"},{"troll_warlord","rage_band"},{"ursa","sharp_shredders"},{"venomancer","miasma_fang"}}) do
+            hero.name,hero.mods="npc_dota_hero_"..pair[1],{}
+            assert(not play.relic_attack(hero,units,0,0,190,115))
+            hero.mods["modifier_item_dark_carnival_relic_"..pair[2]]=true
+            if pair[1]=="ursa" then
+                assert(not play.relic_attack(hero,units,0,0,190,115))
+                hero.mods.modifier_ursa_overpower=true
+            elseif pair[1]=="venomancer" then
+                assert(not play.relic_attack(hero,units,0,0,190,115))
+                foe.mods.modifier_venomancer_venomous_gale=true
+            end
+            assert(play.relic_attack(hero,units,0,0,190,115)==v,pair[2].." ignored proc")
+            v.decoy=true
+            assert(not play.relic_attack(hero,units,0,0,190,115),pair[2].." hit decoy")
+            v.decoy=false
+        end
+        io.stdout:write("Recovery, safe paths and attack souvenirs OK\n")
+    end
+    do
+        language_ru=false
+        widgets,orders,commands,config,requests={},{},{},{},{}
+        world.in_game,world.level,world.hud,world.t=true,"camp",nil,300
+        world.state=Enum.GameState.DOTA_GAMERULES_STATE_GAME_IN_PROGRESS
+        build_match()
+        local _,api=inspected_session()
+        local play,run,hero=api.play,api.match,world.hero
+        local f,hb=play.fight,api.axe
+        play.ui.enable:Set(false)
+        run.on,run.in_airlock=false,false
+        hero.hp,hero.max_hp,hero.pos,hero.mods,hero.abilities=1000,1000,Vector(0,0,128),{},{}
+        local e=npc("npc_dota_dark_carnival_captain",3,1050,0,{hp=240,max_hp=1200})
+        local u={npc=e,name=e.name,x=1050,y=0,z=128,vx=0,vy=0,hp=240,visible=true,hull=24,weight=1}
+        local units={u}
+        f.enemies=function() return units end
+        local mr,bar,cast,regen=NPC.GetMagicalArmorValue,NPC.GetBarriers,Ability.CastPosition,NPC.GetHealthRegen
+        NPC.GetMagicalArmorValue=function() return 0 end
+        NPC.GetHealthRegen=function(v) return v.regen or 0 end
+        NPC.GetBarriers=function(v) return v.barriers end
+        local fired
+        Ability.CastPosition=function(a,p) fired=a;return true end
+        local function tick() world.t=world.t+2;fired=nil;api.manual.OnUpdate();return fired end
+        local function setting(id)
+            for k,w in pairs(widgets) do if k:sub(-#id)==id then return w end end
+            error(id)
+        end
+        local function equip(key,id,ab,perk)
+            api.manual.OnGameEnd()
+            hero.name="npc_dota_hero_"..key
+            hero.mods=perk and {["modifier_dark_carnival_relic_"..perk]=true} or {}
+            hero.abilities={[ab.name]=ab,[0]=ab}
+            assert(not setting(id):Get() and not tick(),"new manual casts must be opt-in")
+            setting(id):Set(true)
+        end
+        assert(setting("Assassinate Captains"):Get(),"Sniper preference")
+        local arrow=ability("mirana_arrow_dc",{behavior=B_POINT,range=3000,specials={damage=275,arrow_speed=900,arrow_width=110}})
+        equip("mirana","Arrow Captains",arrow)
+        assert(not tick(),"no Moonlit Fletching")
+        hero.mods.modifier_dark_carnival_relic_moonlit_fletching=true
+        assert(tick()==arrow,"manual Mirana")
+        arrow.specials.damage=nil
+        assert(not tick(),"no manual finisher on unknown damage")
+        arrow.specials.damage=275
+        run.minigame=true
+        assert(not tick(),"native minigame")
+        run.minigame=nil
+        play.ui.enable:Set(true)
+        assert(not tick(),"autoplay owns orders")
+        play.ui.enable:Set(false)
+        local hand=play.shared.player_driving
+        play.shared.player_driving=function() return true end
+        assert(not tick(),"ignored player")
+        play.shared.player_driving=hand
+        local combo=play.shared.combo_held
+        play.shared.combo_held=function() return true end
+        assert(not tick(),"combo must take priority")
+        play.shared.combo_held=combo
+        play.shared.dc_dodger_pending=true
+        assert(not tick(),"ignored dodge")
+        play.shared.dc_dodger_pending=nil
+        e.barriers={magic={current=36}}
+        assert(not tick(),"barrier")
+        e.barriers,e.regen=nil,100
+        assert(not tick(),"healing")
+        e.regen=nil
+        u.name="npc_dota_dark_carnival_boss_captain"
+        assert(not tick(),"boss")
+        u.name="npc_dota_dark_carnival_creep"
+        assert(not tick(),"ordinary creep")
+        u.name=e.name
+        units[2]={npc=npc("creep",3,450,320),name="creep",x=450,y=320,vy=-400,hp=300,hull=24}
+        assert(not tick(),"creep crossing arrow")
+        units[2].vy=400
+        assert(tick()==arrow,"creep leaving line")
+        units[2].y,units[2].vy=0,0
+        local wind=ability("windrunner_powershot_dc",{behavior=B_POINT,range=3000,specials={powershot_damage=300,damage_reduction=20}})
+        equip("windrunner","Powershot Captains",wind,"behemoths_sinew")
+        e.hp,u.hp=250,250
+        assert(not tick(),"Powershot damage attenuation")
+        units[2]=nil
+        assert(tick()==wind,"Powershot clear")
+        local cull=ability("axe_culling_blade_dc",{behavior=B_POINT,range=1000,specials={captain_execute_pct=25}})
+        equip("axe","Cull Captains",cull)
+        play.shared.landing_safe=function() return false end
+        assert(not tick(),"unsafe landing")
+        play.shared.landing_safe=function() return true end
+        assert(tick()==cull,"safe Axe execute")
+        local shot=ability("hoodwink_sharpshooter_dc",{behavior=B_POINT,range=3000,specials={max_damage=325}})
+        equip("hoodwink","Sharpshoot Captains",shot,"squirrel_scope")
+        assert(tick()==shot and hb.hw.shot.target==e,"manual Sharpshooter")
+        setting("Sharpshoot Captains"):Set(false)
+        assert(not tick() and not hb.hw.shot,"stale manual aim")
+        NPC.GetMagicalArmorValue,NPC.GetBarriers,Ability.CastPosition,NPC.GetHealthRegen=mr,bar,cast,regen
+        io.stdout:write("Manual captain finishers and control priority OK\n")
+    end
+    do
+        widgets,orders,commands,config,requests={},{},{},{},{}
+        world.in_game,world.level,world.hud,world.t=true,"camp",nil,410
+        build_match()
+        local last=world.match_id
+        world.match_id=9151324822
+        local function start()
+            widgets={}
+            local _,api=inspected_session()
+            for k,w in pairs(widgets) do if k:match("/Run History/Record Runs$") then w:Set(true) end end
+            api.match.on,api.match.encounter=true,"combat_2"
+            api.history.OnUpdate()
+            return api
+        end
+        local first=start()
+        world.t=425
+        first.history.OnEntityHurt({target=world.hero,source=world.enemies[1],damage=99})
+        first.history.OnNpcDying(world.hero)
+        first.history.OnPreReload()
+        local section="dc_int3re_runs/"
+        assert(config[section.."current"] and not config[section.."run1"],"reload ended run")
+        world.t=470
+        local second=start()
+        second.history.OnGameEnd()
+        local row=config[section.."run1"]
+        assert(row:find("01:00") and row:find("deaths 1") and row:find("99"),"resume same match")
+        second.play.shared.finish_run(9151324823,"win")
+        assert(config[section.."result1"]=="","wrong match")
+        second.play.shared.finish_run(9151324822,"win")
+        assert(config[section.."result1"]=="win" and (config[section.."run2"] or "")=="","same match confirmation")
+        world.match_id=9151324824
+        local third=start()
+        third.play.shared.finish_run(world.match_id,"loss")
+        third.history.OnGameEnd()
+        assert(config[section.."result2"]=="win" and config[section.."result1"]=="loss","early result")
+        world.match_id=last
+        io.stdout:write("Run history reload and confirmed results OK\n")
+    end
+    do
+        widgets,orders,commands,config,requests={},{},{},{},{}
+        world.in_game,world.level,world.hud,world.t=true,"camp",nil,513
+        build_match()
+        local _,api=inspected_session()
+        local play,run,hero=api.play,api.match,world.hero
+        hero.hp,hero.max_hp,hero.pos,hero.abilities,hero.items=1000,1000,Vector(0,0,128),{},{}
+        local friend=npc("npc_dota_hero_axe",2,230,0,{is_hero=true})
+        local mob=npc("npc_dota_dark_carnival_creep",3,210,0,{damage=60})
+        local u={npc=mob,name=mob.name,x=210,y=0,z=128,vx=0,vy=0,hp=600,max_hp=600,hull=24,visible=true,weight=1}
+        local max,aps=NPC.GetTrueMaximumDamage,NPC.GetAttacksPerSecond
+        NPC.GetTrueMaximumDamage=function(e) return e==mob and 100 or e.damage end
+        NPC.GetAttacksPerSecond=function(e) return e==mob and 2 or 1 end
+        run._hero_idx,run.on=hero.idx,true
+        play.combat_step(hero,{u})
+        assert(run._unit_stat_c[mob.idx].dmg==100,"mean damage and bounded attack speed")
+        play.selfplay.OnEntityHurt({source=mob,target=friend,damage=70})
+        world.t=world.t+0.15
+        play.combat_step(hero,{u})
+        assert(u.ally_engaged and not u.on_me and u.aggro_w>=0.5,"actual melee victim")
+        play.selfplay.OnEntityHurt({source=mob,target=hero,damage=70})
+        world.t=world.t+0.15
+        play.combat_step(hero,{u})
+        assert(u.on_me and u.aggro_w>1,"attacker switched back to hero")
+        NPC.GetTrueMaximumDamage,NPC.GetAttacksPerSecond=max,aps
+        world.t=world.t+2.2
+        play.combat_step(hero,{u})
+        assert(not play.shared.static_hits[mob.idx] and run._unit_stat_c[mob.idx].dmg==60,"stale target and missing maximum")
+        io.stdout:write("Attack pressure and actual ally hits OK\n")
+    end
+    -- End Pilot checks
     do
         language_ru=false
         widgets,orders,commands,config,requests={},{},{},{},{}
@@ -25711,7 +26172,43 @@ local function regressions382()
         hero.abilities[event.name],hero.abilities[w.name]=nil,w
     end
     mate.hp=mate.max_hp
-    assert(decide({swarm[1],swarm[2]})==q, "LC: Q on two units")
+    assert(not decide({swarm[1],swarm[2]}), "LC: hold Q for the pack")
+    do
+        local previous_time=world.t
+        local approaching=unit(800,0,900)
+        local fading=unit(160,0,20)
+        fading.track={npc=fading.npc,hp_t=world.t+1,hp_rate=450,hp_seen=20}
+        assert(not decide({fading,swarm[1],swarm[3]}),"LC: counted a creep dying before Q")
+        fading.npc.alive=false
+        approaching.vx=-350
+        local trio={swarm[1],swarm[2],swarm[3]}
+        assert(decide(trio)==q,"LC: missed a stable pack")
+        assert(not decide({trio[1],trio[2],trio[3],approaching}),"LC: spent Q before reinforcements")
+        local stationary=unit(720,0,900)
+        approaching.vx=0
+        approaching.x=700
+        local edge={trio[1],trio[2],trio[3],approaching,stationary}
+        api.axe.odds_wait=nil
+        assert(not decide(edge) and decide(edge)==q,"LC: did not bound the hold for newly spawned enemies")
+        stationary.npc.alive=false
+        approaching.vx=350
+        assert(decide({trio[1],trio[2],trio[3],approaching})==q,"LC: waited for retreating creep")
+        hero.mods.modifier_item_dark_carnival_relic_bronze_legion_emblem=true
+        assert(not decide(trio) and decide(swarm)==q,"LC: emblem should save full Q for a larger group")
+        hero.mods.modifier_item_dark_carnival_relic_bronze_legion_emblem=nil
+        local captain=unit(180,0,500)
+        captain.name,captain.big,captain.npc.boss="npc_dota_dark_carnival_captain",true,true
+        assert(not decide({captain}),"LC: captain treated as isolated stage boss")
+        local ctx=fight.context(hero,{captain},captain,"dc_selfplay",false)
+        ctx.survival_wave,ctx.boss_fight,ctx.boss_u,ctx.exit_rush=true,true,captain,true
+        captain.name="npc_dota_dark_carnival_faceless_void"
+        assert(not api.axe.legion(hero,ctx),"LC: wave leader bypassed Q minimum")
+        local point_q=q.behavior
+        q.behavior=B_POINT|B_AOE
+        assert(not decide({swarm[1],swarm[2]}) and decide(trio)==q,"LC: alternate point cast ignored pack size")
+        q.behavior=point_q
+        approaching.npc.alive,captain.npc.alive,world.t=false,false,previous_time
+    end
     do
         local checkpoint=world.t
         local hp,mp=hero.hp,hero.mana

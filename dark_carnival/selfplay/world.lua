@@ -882,6 +882,55 @@ function plates.exit_drop(pos,pt,kind,hp,exit,left,speed)
 	return extra<=math.min(need and 270 or 135,room+28)
 end
 
+-- Entity indices are reused. Only the exact pickup can be skipped or throttled.
+local function rune_entity(e)
+	if not (e and Entities.Contains(e) and Entity.IsEntity(e) and not Entity.IsDormant(e)) then return false end
+	local cn=Entity.GetClassName(e)
+	return cn=="CDOTA_Item_Rune" or cn=="C_DOTA_Item_Rune"
+end
+
+local function regen_rune(e)
+	if not (Rune and Rune.GetRuneType) then return nil end
+	local ok,k=pcall(Rune.GetRuneType,e)
+	if ok and type(k)=="number" and k>=0 then
+		return k==(Enum.RuneType and Enum.RuneType.DOTA_RUNE_REGENERATION or 4)
+	end
+end
+
+local function can_collect(e,idx,t)
+	if run.pickup_skip[idx]==e then return false end
+	local pause=run.pickup_skip_temp[idx]
+	if pause and pause.e==e and t<pause.until_t then return false end
+	local a=run.rune_attempts and run.rune_attempts[idx]
+	return not (a and a.e==e and t<a.retry)
+end
+
+-- Share the budget between the combat shortcut and regular looting. Alternating
+-- two unresponsive runes must not reset either budget or block a new drop.
+local function rune_order(e,idx,t)
+	if shared.dc_dodger_pending or t<(shared.dodge_until or 0) or t<(run.rune_click_next or 0) then return false end
+	run.rune_click_next=t+0.22
+	if not order(ORDER.DOTA_UNIT_ORDER_PICKUP_RUNE or ORDER.DOTA_UNIT_ORDER_MOVE_TO_TARGET,e) then return false end
+	run.rune_attempts=run.rune_attempts or {}
+	local a=run.rune_attempts[idx]
+	if not a or a.e~=e or t-a.retry>4 then
+		a={e=e,clicks=0}
+		run.rune_attempts[idx]=a
+	end
+	a.clicks=a.clicks+1
+	a.retry=t+0.65
+	if a.clicks>=6 then run.pickup_skip[idx]=e
+	elseif a.clicks==3 then a.retry=t+3 end
+	run.last_move,run.mv=nil,nil
+	return true
+end
+
+function plates.reset_drops()
+	run.rune_attempts,run.rune_click_next,run.aw_scan_at,run.aw_runes=nil,nil,nil,nil
+	run.pickup_watch,run.pickup_skip_temp,run.pickup_skip,run.pickup_meta=nil,{},{},nil
+	run.pickups,run.next_pickup_scan=nil,0
+end
+
 local function nearest_pickup(hero, radius, opts)
 	local t = now()
 	local scan_interval = (opts and opts.fast) and 0.35 or 0.75
@@ -909,7 +958,7 @@ local function nearest_pickup(hero, radius, opts)
 			local ok_r, rlist = pcall(Runes.GetAll)
 			if ok_r and type(rlist) == "table" then
 				for _, r in pairs(rlist) do
-					if r and Entity.IsEntity(r) then
+					if rune_entity(r) then
 						local idx = Entity.GetIndex(r)
 						if not seen[idx] then
 							seen[idx] = true
@@ -953,8 +1002,7 @@ local function nearest_pickup(hero, radius, opts)
 		local e, idx = rec.e, rec.idx
 		if (include_phys or not rec.phys)
 			and Entities.Contains(e) and not Entity.IsDormant(e)
-			and not run.pickup_skip[idx]
-			and not (run.pickup_skip_temp[idx] and t < run.pickup_skip_temp[idx]) then
+			and (not rec.rune or rune_entity(e)) and can_collect(e,idx,t) then
 			local o = Entity.GetAbsOrigin(e)
 			if o and math.abs((o.z or pos.z) - pos.z) <= 280 then
 				local d = (o - pos):Length2D()
@@ -973,9 +1021,9 @@ local function nearest_pickup(hero, radius, opts)
 						run.pickup_meta[idx] = meta
 					end
 					if meta.other then
-						run.pickup_skip[idx] = true
+						run.pickup_skip[idx] = e
 					elseif plates.is_old_point(o, 220) then
-						run.pickup_skip[idx] = true
+						run.pickup_skip[idx] = e
 					else
 						local kind, desc = meta.kind, meta.desc
 						-- One-time debug inspect of unknown pickup models so we can expand classify_pickup if needed
@@ -995,7 +1043,9 @@ local function nearest_pickup(hero, radius, opts)
 						local site=run.chest_site
 						local fresh_drop=kind=="other" and run.in_airlock and site and t>=site.at and t-site.at<=22
 							and t<(run.chest_loot_until or 0) and (o-site.p):Length2D()<=440
+						local regen=rec.rune and regen_rune(e)
 						local skip_kind = (kind == "hazard")
+							or (rec.rune and heal_only and regen==false)
 							or (opts and opts.chest_only and kind~="life" and not fresh_drop)
 							or (kind == "hp" and (hp >= allow_hp_t or hp_yield))
 							or (kind == "mana" and mp >= allow_mp_t)
@@ -1049,8 +1099,10 @@ local function nearest_pickup(hero, radius, opts)
 									or (kind == "hp" and hp < 0.48 and -520)
 									or 0
 							end
+							if regen and hp<0.85 and d<=185 then bonus=bonus-350 end
 							local sc = d + bonus - ((run.in_airlock and kind=="life") and 3000 or 0)
-							if sc < best_sc then
+							if sc < best_sc and (not (opts and opts.safe_route)
+								or plates.loot_route(hero,pos,o,regen and d<=185 and "hp" or kind,t,rec.rune)) then
 								best_sc, pick, pick_info = sc, e, {idx = idx, phys = rec.phys, rune = rec.rune or (kind == "rune"), kind = kind, pos = o, d = d}
 							end
 						end
@@ -1076,7 +1128,7 @@ end
 
 -- Both the room planner and the combat fallback can pick up an orb.
 -- Check the actual route here so a fallback cannot walk back into a wave.
-function plates.loot_route(hero,pos,o,kind,t)
+function plates.loot_route(hero,pos,o,kind,t,rune)
 	if run.in_airlock or run.minigame then return true end
 	local hp=Entity.GetHealth(hero)/math.max(1,Entity.GetMaxHealth(hero))
 	local dx,dy=o.x-pos.x,o.y-pos.y
@@ -1088,7 +1140,7 @@ function plates.loot_route(hero,pos,o,kind,t)
 	if d<=48 then return true end
 	local danger=shared.danger_at
 	if danger then
-		local steps=math.min(22,math.ceil(d/110))
+		local steps=math.min(22,math.ceil(d/(rune and 80 or 110)))
 		for i=1,steps do
 			if (danger(pos.x+dx*i/steps,pos.y+dy*i/steps) or 0)>0.25 then return false end
 		end
@@ -1132,22 +1184,24 @@ function plates.approach_pickup(hero, e, info, max_walk_s)
 	run.pickup_skip = run.pickup_skip or {}
 	run.pickup_skip_temp = run.pickup_skip_temp or {}
 
-	if not plates.loot_route(hero,pos,o,kind,t) then
-		run.pickup_skip_temp[idx]=t+0.85
+	if not can_collect(e,idx,t) or (is_rune and not rune_entity(e)) then return false end
+	local route_kind=is_rune and d<=185 and regen_rune(e) and "hp" or kind
+	if not plates.loot_route(hero,pos,o,route_kind,t,is_rune) then
+		run.pickup_skip_temp[idx]={e=e,until_t=t+0.85}
 		if run.pickup_watch and run.pickup_watch.idx==idx then
 			run.pickup_watch,run.last_move,run.path=nil,nil,nil
 		end
 		return false
 	end
 	local pw = run.pickup_watch
-	if not pw or pw.idx ~= idx then
+	if not pw or pw.idx ~= idx or pw.e ~= e then
 		if not run.in_airlock and Entity.GetHealth(hero)<Entity.GetMaxHealth(hero)*0.46 then
 			think_log("MOVE","loot_low",string.format("Подбор при низком HP: %s d=%d",kind,math.floor(d)),0.9)
 		end
 		if run.in_airlock and (kind=="life" or t<(run.chest_loot_until or 0)) then
 			log("chest drop",kind,idx,"d",math.floor(d),is_phys and "physical" or "touch")
 		end
-		pw = {idx = idx, started = t, arrived = nil, clicked = 0, last_pos = pos, move_t = t}
+		pw = {idx = idx, e=e, started = t, arrived = nil, clicked = 0, last_pos = pos, move_t = t}
 		run.pickup_watch = pw
 	end
 	if (pos - pw.last_pos):Length2D() > 38 then
@@ -1159,24 +1213,24 @@ function plates.approach_pickup(hero, e, info, max_walk_s)
 		local hold_s = t - pw.arrived
 		local max_hold = (is_phys or is_rune) and 1.15 or 0.90
 		if kind=="life" then max_hold=1.6 end
-		if hold_s >= max_hold then
+		if not is_rune and hold_s >= max_hold then
 			-- Still on the ground after standing right on it / clicking PICKUP_ITEM/PICKUP_RUNE:
 			-- if unknown pickup while hero is near-full HP/MP, assume full heal/mana orb (temp skip 10s);
 			-- otherwise permanently skip (teammate's affix or already-claimed drop)!
 			local hp = Entity.GetHealth(hero) / math.max(1, Entity.GetMaxHealth(hero))
 			local mp = plates.mana_frac(hero)
-			if not is_phys and not is_rune and kind == "other" and (hp >= 0.94 or mp >= 0.94) then
-				run.pickup_skip_temp[idx] = t + 10.0
+			if not is_phys and kind == "other" and (hp >= 0.94 or mp >= 0.94) then
+				run.pickup_skip_temp[idx] = {e=e,until_t=t+10.0}
 				log("pickup: temp skip full-resource orb", idx)
 			else
-				run.pickup_skip[idx] = true
+				run.pickup_skip[idx] = e
 				log("pickup: skipping unpickable/ally drop", kind, idx)
 			end
 			run.pickup_watch = nil
 			return false
 		end
 	elseif (t - pw.started > (max_walk_s or 4.0)) or (t - pw.move_t > 2.0 and not NPC.IsStunned(hero)) then
-		run.pickup_skip[idx] = true
+		run.pickup_skip[idx] = e
 		run.pickup_watch = nil
 		log("pickup: skipping unreachable drop", kind, idx)
 		return false
@@ -1184,14 +1238,7 @@ function plates.approach_pickup(hero, e, info, max_walk_s)
 
 	set_task("pickup")
 	if is_rune and d <= 650 then
-		if t >= (pw.clicked or 0) then
-			pw.clicked = t + 0.35
-			if ORDER.DOTA_UNIT_ORDER_PICKUP_RUNE then
-				order(ORDER.DOTA_UNIT_ORDER_PICKUP_RUNE, e)
-			else
-				order(ORDER.DOTA_UNIT_ORDER_MOVE_TO_TARGET, e)
-			end
-		end
+		return rune_order(e,idx,t)
 	elseif is_phys and d <= 260 then
 		if t >= (pw.clicked or 0) then
 			pw.clicked = t + 0.45
@@ -1221,27 +1268,26 @@ function plates.grab_nearby_rune(hero, max_r, opts)
 	if t < (run.rune_click_next or 0) then return false end
 	local pos = Entity.GetAbsOrigin(hero)
 	if not pos then return false end
-	local best, best_d, best_idx = nil, (max_r or 440), nil
+	if shared.dc_dodger_pending or t<(shared.dodge_until or 0) then return false end
+	local best,best_d,best_idx,best_score=nil,nil,nil,math.huge
+	local injured=Entity.GetHealth(hero)<0.85*Entity.GetMaxHealth(hero)
 	run.pickup_skip = run.pickup_skip or {}
+	run.pickup_skip_temp = run.pickup_skip_temp or {}
 	local function consider(r)
-		if not (r and Entity.IsEntity(r) and Entities.Contains(r) and not Entity.IsDormant(r)) then return end
+		if not rune_entity(r) then return end
 		local idx = Entity.GetIndex(r)
-		if run.pickup_skip[idx] then return end
-		local retry=run.rune_retry and run.rune_retry[idx]
-		if retry and retry>t and retry-t<=0.66 then return end
+		if not can_collect(r,idx,t) then return end
 		local o = Entity.GetAbsOrigin(r)
 		if not o or math.abs((o.z or pos.z) - pos.z) > 260 then return end
 		local d = (o - pos):Length2D()
-		if d >= best_d then return end
+		if d > (max_r or 440) or (shared.dc_spotlight_active and d>100) then return end
+		local regen=(injured or (opts and opts.regen)) and regen_rune(r)
+		if opts and opts.regen and not regen then return end
+		local score=d-((injured and regen and d<=185) and 200 or 0)
+		if score>=best_score then return end
 		if opts and opts.drop and fight.dist(o.x,o.y,opts.drop.x,opts.drop.y)>260 then return end
-		if shared.danger_at then
-			if (shared.danger_at(o.x,o.y) or 0)>0.25 then return end
-			for i=1,math.ceil(d/80)-1 do
-				local k=80*i/d
-				if (shared.danger_at(pos.x+(o.x-pos.x)*k,pos.y+(o.y-pos.y)*k) or 0)>0.25 then return end
-			end
-		end
-		-- Never run back into a chasing melee pack just to grab a ground rune while kiting!
+		if shared.danger_at and (shared.danger_at(o.x,o.y) or 0)>0.25 then return end
+		if not plates.loot_route(hero,pos,o,regen and d<=185 and "hp" or "rune",t,true) then return end
 		if opts and opts.avoid_mobs then
 			local mobs_on = fight.enemies(hero, o, 280)
 			if #mobs_on >= 2 then return end
@@ -1251,7 +1297,7 @@ function plates.grab_nearby_rune(hero, max_r, opts)
 			local sd = fight.dist(o.x, o.y, spot.best.x, spot.best.y)
 			if sd > (spot.best.r or 300) - 20 then return end
 		end
-		best, best_d, best_idx = r, d, idx
+		best,best_d,best_idx,best_score=r,d,idx,score
 	end
 	if Runes and Runes.GetAll then
 		local ok_r, rlist = pcall(Runes.GetAll)
@@ -1262,23 +1308,18 @@ function plates.grab_nearby_rune(hero, max_r, opts)
 	for _, rec in ipairs(run.pickups or {}) do
 		if rec.rune then consider(rec.e) end
 	end
-	if not best or not best_idx then return false end
-	-- Timeout guard so an unreachable rune behind a cliff can never stall combat
-	local rw = run.rune_watch
-	if not rw or rw.idx ~= best_idx then
-		rw = {idx = best_idx, started = t}
-		run.rune_watch = rw
-	elseif t - rw.started > 2.2 then
-		run.pickup_skip = run.pickup_skip or {}
-		run.pickup_skip[best_idx] = true
-		run.rune_watch = nil
-		return false
+	if not best and fight.aw_rune_spawn_t and t>=fight.aw_rune_spawn_t and t-fight.aw_rune_spawn_t<7 then
+		if t>=(run.aw_scan_at or 0) then
+			run.aw_scan_at,run.aw_runes=t+0.30,{}
+			for _,r in pairs(fight.entities() or {}) do
+				if rune_entity(r) then run.aw_runes[#run.aw_runes+1]=r end
+			end
+		end
+		for _,r in ipairs(run.aw_runes or {}) do consider(r) end
 	end
-	run.rune_click_next = t + 0.22
-	local sent=order(ORDER.DOTA_UNIT_ORDER_PICKUP_RUNE,best)
+	if not best then return false end
+	local sent=rune_order(best,best_idx,t)
 	if sent then
-		run.rune_retry=run.rune_retry or {}
-		run.rune_retry[best_idx]=t+0.65
 		if opts and opts.drop then
 			run.next_order=math.max(run.next_order or 0,t+math.min(0.35,0.12+best_d/600))
 			think_log("RUNE",tostring(best_idx),string.format("Подбор Runic Infusion #%s d=%.0f",best_idx,best_d),0.50)

@@ -82,28 +82,27 @@ local function safe_finish(hero,u,raw,eta)
         local mod=Modifier.GetName(m) or ""
         if mod:find("bulwark",1,true) then scale=0.25 end
     end
-    local guard=0
-    if NPC.GetBarriers then
-        local ok,bar=pcall(NPC.GetBarriers,npc)
-        if not ok then return end
-        if type(bar)=="table" then
-            guard=(bar.physical and tonumber(bar.physical.current) or 0)
-                +(bar.magic and tonumber(bar.magic.current) or 0)
-                +(bar.all and tonumber(bar.all.current) or 0)
-        end
-    end
+    local guard=hb.barriers(npc,true)
     local regen=math.max(0,NPC.GetHealthRegen and NPC.GetHealthRegen(npc) or 0)
     local safe=math.floor((phys+magic)*scale*0.88-guard-regen*(eta+0.2))
     if math.max(hp,u.hp or 0)<=safe then return safe end
 end
 
 local function can_shoot(u)
-    if not fight.volley_target(u) or Entity.IsDormant(u.npc) or NPC.IsWaitingToSpawn(u.npc)
+    if not fight.volley_target(u) or Entity.IsDormant(u.npc) or (NPC.IsWaitingToSpawn and NPC.IsWaitingToSpawn(u.npc))
         or fight.spire_shield(u.npc) then return false end
     for _,m in ipairs(NPC.GetModifiers(u.npc) or {}) do
         local mod=Modifier.GetName(m) or ""
         if mod:find("counterspell",1,true) or mod:find("spell_reflect",1,true)
             or mod:find("spell_block",1,true) or mod=="modifier_item_sphere_target" then return false end
+    end
+    return true
+end
+
+function fight.captain_prey(u)
+    if not fight.captain(u) or not can_shoot(u) then return false end
+    for _,m in ipairs(NPC.GetModifiers(u.npc) or {}) do
+        if (Modifier.GetName(m) or ""):find("bulwark",1,true) then return false end
     end
     return true
 end
@@ -172,8 +171,11 @@ function fight.sniper_autocast(hero,ctx,allow)
     if not hb.can_channel(ctx,cp>0.72 and 430 or 335) then return false end
     local hx,hy=origin(hero)
     local max_d=hb.ab_range(hero,ab,3000)
-    local raw=scope.special(ab,{"damage"})
-    if raw<=0 then raw=200+100*math.min(3,Ability.GetLevel(ab)) end
+    local raw=hb.listed_damage(ab,{"damage"})
+    if raw<=0 then
+        if ctx.captains_only then return false end
+        raw=200+100*math.min(3,Ability.GetLevel(ab))
+    end
     local speed=scope.special(ab,{"projectile_speed"})
     if speed<=0 then speed=2500 end
     local pick,best,limit,is_boss
@@ -182,9 +184,7 @@ function fight.sniper_autocast(hero,ctx,allow)
         if d<=max_d and (not ctx.wave_left or ctx.wave_left>cp+d/speed+0.35) and can_shoot(u) then
             local name=u.name or ""
             local boss=not ctx.captains_only and ctx.stage_test and ctx.stage_test(u.npc,name)
-            local captain=name:find("captain",1,true) or (not u.hero and not u.big and not NPC.IsHero(u.npc)
-                and NPC.IsConsideredHero and NPC.IsConsideredHero(u.npc) and not name:find("boss",1,true)
-                and not name:find("automaton",1,true) and not name:find("roshan",1,true))
+            local captain=fight.captain(u) and (not ctx.captains_only or fight.captain_prey(u))
             if boss or captain or (not ctx.captains_only and fight.elite(u)) then
                 local safe=not boss and safe_finish(hero,u,raw,cp+d/speed)
                 if boss or safe then

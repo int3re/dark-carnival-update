@@ -2752,6 +2752,7 @@ local function selfplay_on_update_body()
 		run._is_axe = hkl:gsub("_dc$","")=="axe"
 		run.axe_exit_until=nil
 		run._is_mirana = support=="mirana"
+		run._is_timber = support=="shredder"
 		run._is_troll = support=="troll_warlord"
 		run._is_snapfire = hkl:gsub("_dc$","")=="snapfire"
 		run._is_legion = hkl:find("legion_commander", 1, true) ~= nil
@@ -3452,6 +3453,8 @@ function selfplay.OnDraw()
 end
 
 function selfplay.OnGameEnd()
+	plates.reset_drops()
+	run.hurt_by,run._unit_stat_c,run.hit_cleanup=nil,nil,nil
 	run.blink,run.last_hero_pos=nil,nil
 	use("assets.dc_grapple").cancel()
 	run.grapple_next,run.pause_pressed,run.pause_at=nil,nil,nil

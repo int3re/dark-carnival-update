@@ -29,6 +29,7 @@ local hb = {
 }
 
 function hb.reset()
+	hb.odds_wait=nil
 	hb.support_samples,hb.oracle_edict=nil,nil
 	hb.axe_drum,hb.axe_rotor,hb.marci_lift,hb.axe_gather=nil,nil,nil,nil
 	hb.axe_last_call,hb.rotor_note=nil,nil

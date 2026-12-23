@@ -915,7 +915,7 @@ local function local_result(t,ending)
 		if HEROES[name] then post.diff5_hero=name end
 		return
 	end
-	if (not post.diff5_hero and not shared.finish_build) or post.result_done or (post.result_next and t and t<post.result_next) then return end
+	if (not post.diff5_hero and not shared.finish_build and not shared.finish_run) or post.result_done or (post.result_next and t and t<post.result_next) then return end
 	post.result_next=t and t+1 or nil
 	local ok,raw=pcall(GameRules.GetLobbyObjectJson)
 	if not (ok and raw) then return end
@@ -923,6 +923,7 @@ local function local_result(t,ending)
 	if not outcome or mid=="" or mid~=tostring(post.match_id) then return end
 	post.result_done=true
 	if shared.finish_build then shared.finish_build(mid,outcome) end
+	if shared.finish_run then shared.finish_run(mid,outcome) end
 	if outcome=="win" and post.diff5_hero then ACH.mark_diff5(post.diff5_hero) end
 end
 

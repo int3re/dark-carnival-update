@@ -141,8 +141,8 @@ do
 		or "During autoplay with items enabled, use Eul's or Wind Waker before theft. While ready, temporarily pause Umbrella's box shuffle with a notice. Restore the selected swapper on failure. Turning swaps off still permits self-cyclone.")
 	ui.auto_swap = inventory:Find("Auto Swap Backpack") or inventory:Switch("Auto Swap Backpack", true, "\u{f362}")
 	ui.auto_swap:ForceLocalization(language_code=="ru" and "Автосвап из рюкзака" or "Auto swap backpack")
-	ui.auto_swap:ToolTip(language_code=="ru" and "В автоигре заполняет пустые слоты и возвращает более сильные вещи из рюкзака. Защита от кражи настраивается отдельно."
-		or "During autoplay, fill empty slots and equip better items from the backpack. Theft protection is independent.")
+	ui.auto_swap:ToolTip(language_code=="ru" and "В автоигре заполняет свободные слоты и сравнивает вещи и компоненты из рюкзака. За кулисами после выхода из лавки проверяет также тайник. Защита от кражи настраивается отдельно."
+		or "During autoplay, fill empty slots and equip better items or components from the backpack. Check the stash backstage after closing the shop. Theft protection is independent.")
 	ui.equip_only=inventory:Find("Equip Selection Only") or inventory:Switch("Equip Selection Only",false,"\u{f0ca}")
 	ui.equip_only:ForceLocalization(ru and "Брать только «В основу»" or "Only items marked Equip")
 	ui.equip_only:ToolTip(ru and "Обычный автосвап берёт из рюкзака только отмеченные «В основу» вещи. Возврат после ящика работает отдельно."

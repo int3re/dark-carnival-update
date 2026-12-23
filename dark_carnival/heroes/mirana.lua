@@ -139,6 +139,10 @@ function hb.mirana(hero, ctx, allow_fn)
 	-- 2) Sacred Arrow
 	local arr = hb.find_ab(hero, {"mirana_arrow_dc","mirana_arrow"}, allow_fn)
 	if arr and hb.ready_ok(hero, arr, ctx) and not ctx.dodge_pending then
+		if fight.has_relic(hero,"moonlit_fletching") then
+			local x,y=hb.captain_line(hero,ctx,arr,false)
+			if x then return hb.cast_pos(arr,x,y,ctx) end
+		end
 		local speed=special(arr,{"arrow_speed"})
 		if speed<=0 then speed=900 end
 		local length=special(arr,{"arrow_range"})
@@ -146,13 +150,7 @@ function hb.mirana(hero, ctx, allow_fn)
 		local radius=special(arr,{"arrow_width"})
 		if radius<=0 then radius=115 end
 		local prep=Ability.GetCastPoint(arr,false) or 0.50
-		local tipped=fight.has_relic(hero,"moonlit_fletching")
-		local candidates,finish={},nil
-		local raw=special(arr,{"damage","AbilityDamage"})
-		if raw<=0 then raw=60+100*math.min(3,Ability.GetLevel(arr)-1) end
-		local bonus=special(arr,{"arrow_bonus_damage"})
-		if bonus<=0 then bonus=180 end
-		local best
+		local candidates={}
 		for _,u in ipairs(units) do
 			if u.visible~=false and not (u.decoy or u.immune or u.attack_only or u.prio_destroy)
 				and (u.hp or 0)>0 and u.npc and Entity.IsAlive(u.npc) and not Entity.IsDormant(u.npc) then
@@ -160,19 +158,14 @@ function hb.mirana(hero, ctx, allow_fn)
 				local d=px and math.sqrt(px*px+py*py)
 				if d and d>=1 then
 					local major=fight.elite(u)
-					local lethal=tipped and (u.big or (u.name or ""):find("captain",1,true)) and
-						hb.magic_finish(hero,u,raw+bonus*math.min(1,d/1500),t)
 					local c={npc=u.npc,x=hx+px,y=hy+py,vx=0,vy=0,hull=u.hull or 24,weight=(u.weight or 1)+(major and 2 or 0),
 						major=major,hp=u.hp}
 					candidates[#candidates+1]=c
-					if lethal and (not best or t<best) then finish,best=c,t end
 				end
 			end
 		end
 		local pierce=special(arr,{"pierce_units"})>0
-		local x,y
-		if finish then x,y=finish.x,finish.y
-		else x,y=fight.best_line(hx,hy,candidates,radius*2,length,0,0,nil) end
+		local x,y=fight.best_line(hx,hy,candidates,radius*2,length,0,0,nil)
 		if x then
 			local dx,dy=x-hx,y-hy
 			local d=math.max(1,math.sqrt(dx*dx+dy*dy))
@@ -186,7 +179,6 @@ function hb.mirana(hero, ctx, allow_fn)
 					if u.major or (ctx.mana>=0.35 and u.hp>attack_damage(hero)) then worth=true end
 				end
 			end
-			if finish and (pierce or first==finish) then return hb.cast_pos(arr,x,y,ctx) end
 			if (pierce and (hits>=2 or worth)) or (not pierce and first and
 				(first.major or (hits==1 and not ctx.big and worth))) then return hb.cast_pos(arr,x,y,ctx) end
 		end

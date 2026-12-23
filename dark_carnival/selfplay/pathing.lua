@@ -1592,6 +1592,7 @@ function scope.spot.landing_safe(hero,x,y,eta,escape,blink)
 	if not (blink or escape) and not safe((x+pos.x)/2,(y+pos.y)/2,eta*0.5) then return false end
 	return safe(x,y,eta) and safe(x,y,eta+math.max(0.10,eta*0.4))
 end
+shared.landing_safe=scope.spot.landing_safe
 
 function plates.grapple_exit(hero,pos,goal,t,rosh)
 	if not goal or run.in_airlock or run.minigame or run.dialog or run.interaction or scope.spot.active

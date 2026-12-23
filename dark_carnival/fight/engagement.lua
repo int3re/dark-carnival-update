@@ -23,6 +23,15 @@ function fight.elite(u)
 		or (u.npc and NPC.IsConsideredHero and NPC.IsConsideredHero(u.npc))
 end
 
+function fight.captain(u)
+	if not u or not u.npc or u.hero or u.decoy or u.prio_destroy or u.visible==false
+		or not Entity.IsEntity(u.npc) or NPC.IsHero(u.npc) or NPC.IsBoss(u.npc) then return false end
+	local name=u.name or NPC.GetUnitName(u.npc) or ""
+	if name:find("boss",1,true) or name:find("automaton",1,true) or name:find("roshan",1,true)
+		or scope.is_dc_boss_name(name) then return false end
+	return name:find("captain",1,true)~=nil or (not u.big and fight.elite(u))
+end
+
 -- Revalidate the snapshot before committing long windups or self-buffs.
 -- Spell immunity and attack immunity differ. Flak needs a real attack.
 function fight.volley_target(u,physical)

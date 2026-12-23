@@ -126,6 +126,10 @@ function hb.windrunner(hero, ctx, allow_fn)
 	local ps = hb.find_ab(hero, {"windrunner_powershot_dc", "windrunner_powershot"}, allow_fn)
 	if ps and hb.ready_ok(hero, ps, ctx) and ctx.hp >= 0.48 and hb.can_channel(ctx,320) then
 		local sinew = fight.has_relic(hero,"behemoths_sinew")
+		if sinew then
+			local x,y=hb.captain_line(hero,ctx,ps,true)
+			if x then return hb.cast_pos(ps,x,y,ctx) end
+		end
 		local speed=special(ps,{"arrow_speed"})
 		if speed<=0 then speed=3000 end
 		local range=special(ps,{"arrow_range"})

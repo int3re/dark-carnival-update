@@ -72,7 +72,9 @@ function hb.troll_warlord(hero, ctx, allow_fn)
 	if ctx.boss_fight and contact and ctx.boss_u then return false end
 	if ctx.boss_fight and ctx.boss_u then units={ctx.boss_u} end
 	if ctx.boss_fight and ctx.boss_u and not fight.boss_available(ctx.boss_u) then return false end
+	local axes=fight.has_relic(hero,"berserkers_kit")
 	local keep_hitting=contact and not ctx.kiting and hb.enemies_in(units,hx,hy,480)<2
+		and not (axes and ctx.mana>=0.35 and not ctx.dodge_pending)
 
 	-- 2) Whirling Axes Melee (blind + AoE damage + Ensnare with Berserker's Kit)
 	local wam = hb.find_ab(hero, {"troll_warlord_whirling_axes_melee_dc","troll_warlord_whirling_axes_melee"}, allow_fn)

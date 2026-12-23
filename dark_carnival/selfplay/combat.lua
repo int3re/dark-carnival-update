@@ -288,6 +288,18 @@ function spot.rescue_time(hero,u,d,hit,t)
 end
 
 -- reach and threat per enemy; threat follows attack damage, ~30 damage is 1
+-- Preserve the existing per-hit threat scale. Bound the speed adjustment
+-- so a slow heavy swing still matters and haste alone never forces a retreat.
+local function attack_pressure(npc)
+	local lo=NPC.GetTrueDamage and NPC.GetTrueDamage(npc)
+	if not lo or lo<=0 then lo=(NPC.GetMinDamage(npc) or 0)+(NPC.GetBonusDamage(npc) or 0) end
+	local hi=NPC.GetTrueMaximumDamage and NPC.GetTrueMaximumDamage(npc)
+	local damage=hi and hi>=lo and (lo+hi)*0.5 or lo
+	local aps=NPC.GetAttacksPerSecond and NPC.GetAttacksPerSecond(npc)
+	if aps and aps>0 then damage=damage*math.min(1.25,math.max(0.90,math.sqrt(aps))) end
+	return damage
+end
+
 local function size_up(units, hero)
 	local hmax = (hero and Entity.GetMaxHealth(hero)) or 700
 	local hlvl = (hero and NPC.GetCurrentLevel(hero)) or 1
@@ -315,11 +327,19 @@ local function size_up(units, hero)
 			local ah = raw_allies[ai]
 			if ah and ah ~= hero and Entity.IsAlive(ah) and not Entity.IsDormant(ah) and not NPC.IsIllusion(ah) then
 				local ap = Entity.GetAbsOrigin(ah)
-				if ap then allies[#allies + 1] = {x = ap.x, y = ap.y} end
+				if ap then allies[#allies + 1] = {npc=ah,x = ap.x, y = ap.y} end
 			end
 		end
 	end
 	local hurt_by = run.hurt_by
+	local gt=GameRules.GetGameTime()
+	if #allies>0 and not fight.brawl then shared.static_watch=gt+1 end
+	if shared.static_hits and (not run.hit_cleanup or gt<run.hit_cleanup-1 or gt>=run.hit_cleanup) then
+		run.hit_cleanup=gt+1
+		for idx,hit in pairs(shared.static_hits) do
+			if gt<hit.at or gt-hit.at>0.9 then shared.static_hits[idx]=nil end
+		end
+	end
 	local sc = run._unit_stat_c
 	if not sc or sc.n > 450 then sc = {n = 0}; run._unit_stat_c = sc end
 
@@ -504,11 +524,11 @@ local function size_up(units, hero)
 			local idx = Entity.GetIndex(npc)
 			local st = sc[idx]
 			local dmg, ranged, atk_rng
-			if st and st.npc == npc and t_now < st.until_t then
+			if st and st.npc == npc and t_now>=st.until_t-0.75 and t_now < st.until_t then
 				dmg, ranged, atk_rng = st.dmg, st.ranged, st.atk_rng
 			else
-				dmg = (NPC.GetMinDamage(npc) or 0) + (NPC.GetBonusDamage(npc) or 0)
-				atk_rng = NPC.GetAttackRange(npc) or 100
+				dmg = attack_pressure(npc)
+				atk_rng = (NPC.GetAttackRange(npc) or 100)+(NPC.GetAttackRangeBonus(npc) or 0)
 				-- Long-reach stationary/tentacle creeps (e.g. dark_carnival_tendril_of_beyond with ~700u melee reach)
 				-- must count as ranged so melee heroes walk IN and kill them instead of ping-ponging at 790u!
 				ranged = NPC.IsRanged(npc) or SHOOTERS[name] == true
@@ -605,7 +625,11 @@ local function size_up(units, hero)
 				local v_close = d_m > 1 and ((dx_m * vx_u + dy_m * vy_u) / d_m) or 0
 				is_closing = (spd2 > 4900) and (v_close > 75) and ((v_close * v_close) > spd2 * 0.42)
 				local moving_away = (spd2 > 4900) and (v_close < -55)
-				local hurt_recent = (hurt_by ~= nil and hurt_by[idx] ~= nil and (t_now - hurt_by[idx]) <= 1.8)
+				local hurt_recent = hurt_by and hurt_by[idx] and t_now>=hurt_by[idx] and t_now-hurt_by[idx]<=1.8
+				local hit=shared.static_hits and shared.static_hits[idx]
+				if hit and (hit.source~=npc or hit.at>gt or gt-hit.at>0.65 or fight.brawl or u.big or u.hero) then hit=nil end
+				local aiming_at_me=hit and hit.unit==hero
+				local hitting_ally=false
 				local fx_u, fy_u = nil, nil
 				if d_m <= 980 or u.big then
 					local ok_r, rot = pcall(Entity.GetRotation, npc)
@@ -622,9 +646,13 @@ local function size_up(units, hero)
 				end
 				local contact_r = u.big and (atk_rng + (u.hull or 48) + 95) or (atk_rng + (u.hull or 24) + 55)
 				local is_atk = nil
-				if #allies > 0 and not is_closing then
+				if #allies > 0 and not is_closing and not aiming_at_me then
 					for ai = 1, #allies do
 						local al = allies[ai]
+						if hit and hit.unit==al.npc and not hurt_recent then
+							hitting_ally,ally_engaged=true,true
+							break
+						end
 						local adx, ady = al.x - u.x, al.y - u.y
 						local da = math.sqrt(adx * adx + ady * ady)
 						if da < d_m - 35 then
@@ -641,7 +669,7 @@ local function size_up(units, hero)
 								end
 								swinging_al = is_atk
 							end
-							if near_al or chasing_al or facing_al or swinging_al then
+							if not hit and (near_al or chasing_al or facing_al or swinging_al) then
 								if chasing_al then u.chase_x,u.chase_y=al.x,al.y end
 								ally_engaged = true
 								break
@@ -649,7 +677,11 @@ local function size_up(units, hero)
 						end
 					end
 				end
-				if hurt_recent then
+				if aiming_at_me then
+					on_me,aggro_w=true,1.20
+				elseif hitting_ally then
+					on_me,aggro_w=false,d_m<=contact_r and 0.55 or 0.25
+				elseif hurt_recent then
 					if ally_engaged and moving_away and d_m > contact_r then
 						on_me, aggro_w = false, 0.45
 					else
@@ -1833,6 +1865,51 @@ function spot.elite_finish(hero,units,pos,range)
 	return best
 end
 
+-- Score only targets already in range. This never changes the movement
+-- destination or overrides the team's objective, boss, arena or dodge.
+function scope.relic_attack(hero,units,hx,hy,range,damage)
+	if #units<2 then return end
+	local key=hero_key(hero):gsub("_dc$","")
+	local acorn=key=="hoodwink" and fight.has_relic(hero,"seed_repeater")
+	local fury=key=="ursa" and fight.has_relic(hero,"sharp_shredders")
+		and (NPC.HasModifier(hero,"modifier_ursa_overpower") or NPC.HasModifier(hero,"modifier_ursa_overpower_dc"))
+	local rage=key=="troll_warlord" and fight.has_relic(hero,"rage_band")
+	local nova=key=="venomancer" and fight.has_relic(hero,"miasma_fang")
+	if not (acorn or fury or rage or nova) then return end
+	local best,score,checked=nil,0,0
+	for _,u in ipairs(units) do
+		local d2=(hx-u.x)^2+(hy-u.y)^2
+		if d2<=(range+(u.hull or 24))^2 and not (u.big or u.hero or u.prio_destroy or u.attack_only)
+			and fight.volley_target(u,true) and (acorn or (u.hp or math.huge)<=damage*1.25) then
+			local value=0
+			if acorn then
+				local n=0
+				for _,v in ipairs(units) do
+					if v~=u and not (v.decoy or v.attack_only or v.immune) and v.visible~=false
+						and (v.x-u.x)^2+(v.y-u.y)^2<=450^2 then
+						n=n+1
+						if n>=4 then break end
+					end
+				end
+				value=n*0.52
+			elseif fury or rage then
+				value=1.6
+			elseif nova and (NPC.HasModifier(u.npc,"modifier_venomancer_venomous_gale")
+				or NPC.HasModifier(u.npc,"modifier_venomancer_venomous_gale_dc")) then
+				for _,v in ipairs(units) do
+					if v~=u and v.visible~=false and not (v.decoy or v.attack_only or v.immune)
+						and (v.x-u.x)^2+(v.y-u.y)^2<=500^2 then value=2.3; break end
+				end
+			end
+			value=value-math.min(1,(u.hp or damage)/damage)*0.1-d2/2000000
+			if value>score then best,score=u,value end
+			checked=checked+1
+			if checked>=12 then break end
+		end
+	end
+	return best,score
+end
+
 local function target_in_range(hero, units, hx, hy, range, z, team_prio, shot_time)
 	local dmg = math.max(1, (NPC.GetMinDamage(hero) or 0) + (NPC.GetBonusDamage(hero) or 0))
 	local ranged = NPC.IsRanged(hero)
@@ -1847,6 +1924,10 @@ local function target_in_range(hero, units, hx, hy, range, z, team_prio, shot_ti
 	if team_prio==nil and not fight.brawl then team_prio=TEAM.priority_target(units) end
 	local prio_npc = team_prio and team_prio.npc or nil
 	local cone=run.cleave and fight.tide_cone(hero,attack_point(hero))
+	local proc,proc_score
+	if not (team_prio or fight.brawl or run.guard_zone or want_boss or run.minigame or run.priority) then
+		proc,proc_score=scope.relic_attack(hero,units,hx,hy,range,dmg)
+	end
 	local has_real = false
 	for i = 1, #units do
 		local u = units[i]
@@ -1904,6 +1985,7 @@ local function target_in_range(hero, units, hx, hy, range, z, team_prio, shot_ti
                 score=score-1.25
             end
             if flak==u and not (u.prio_destroy or bonus_chicken(u)) then score=score-7 end
+				if u==proc then score=score-proc_score end
             if focus_npc == u.npc then score = score - 0.5 end
 				if snap_lock and snap_lock == u.npc and not u.decoy then score = score - 1.6 end
 				if not best or score < best_score then
@@ -3722,7 +3804,8 @@ function scope.arena_guard(hero,units,pos,t,hp,range,rooted)
 	local swinging,ready=attack_clock(hero,t,pos.x,pos.y,range,attack_interval(hero))
 	if swinging or NPC.IsStunned(hero) or fight.busy(hero) then return true end
 	sustain(hero)
-	if can_hit and ready and hp>=0.55 and not burst_pressure(t,hp) and spot.resume_window(hero,t)
+	local courage=not ring.mars and fight.has_relic(hero,"stonehall_gauntlet")
+	if can_hit and ready and hp>=(courage and 0.46 or 0.55) and not burst_pressure(t,hp) and spot.resume_window(hero,t)
 		and fight.can_strike(hero,victim,0.12) and spot.point_hazard(pos.x,pos.y,t)<0.25
 		and (not shared.danger_at or shared.danger_at(pos.x,pos.y)<=0.25)
 		and start_swing(hero,victim.npc,t,attack_point(hero),nil,false,true) then
@@ -3760,6 +3843,46 @@ function scope.arena_guard(hero,units,pos,t,hp,range,rooted)
 		end
 	end
 	return false
+end
+
+-- A low-health melee hero may have left pursuit range but still be too
+-- hurt to re-engage. Take a short safe step towards support, not a chase.
+function scope.recover_wave(hero,units,pos,nearest,t,hp)
+	if run.in_airlock or run.minigame or run.survive_boss or run.guard_zone or spot.active or fight.brawl
+		or shared.dc_spotlight_active or shared.dc_dodger_pending or t<(shared.dodge_until or 0)
+		or NPC.IsStunned(hero) or NPC.IsChannellingAbility(hero) or fight.busy(hero) then return end
+	local peers,_,center=plates.ally_info(hero)
+	local function towards(p,standoff)
+		local dx,dy=p.x-pos.x,p.y-pos.y
+		local d=math.sqrt(dx*dx+dy*dy)
+		if d<=standoff+85 then return end
+		local step=math.min(320,d-standoff)
+		for _,turn in ipairs({0,0.65,-0.65,1.05,-1.05}) do
+			local co,si=math.cos(turn)*step/d,math.sin(turn)*step/d
+			local dest=Vector(pos.x+dx*co-dy*si,pos.y+dy*co+dx*si,pos.z)
+			if walkable(dest.x,dest.y,pos.z,pos.x,pos.y) and clear_line(pos,dest) and plates.clear_line_wide(pos,dest,22)
+				and spot.point_hazard(dest.x,dest.y,t)<0.25
+				and not scope.crowded_route(pos,units,dest,hp)
+				and plates.loot_route(hero,pos,dest,"regroup",t) then return dest end
+		end
+	end
+	local dest=center and towards(center,280)
+	if dest then return dest end
+	local best
+	for _,mate in ipairs(peers) do
+		if not mate.old_start and not Entity.IsDormant(mate.unit) then
+			local d=(mate.pos-pos):Length2D()
+			if d<390 then return end
+			if not best or d<best then
+				local candidate=towards(mate.pos,280)
+				if candidate then dest,best=candidate,d end
+			end
+		end
+	end
+	if dest then return dest end
+	if nearest and nearest.visible~=false and hp>=0.25 then
+		return towards(nearest,math.max(720,(nearest.reach or 0)+280))
+	end
 end
 
 function combat_step(hero, units, goal, pull, anchor, goal_final, exit_rush, door_left, retreat_hint)
@@ -4293,11 +4416,11 @@ function combat_step(hero, units, goal, pull, anchor, goal_final, exit_rush, doo
 	end
 	-- Mid-combat power rune pickup (especially Arc Warden's Summon Runes spawned right beside hero!)
 	-- When actively kiting close mobs, only grab a rune we're practically stepping over (<=210u) and never walk back into mobs!
-	if not (snap and (ready or volley)) and not door_left and not fight.ship_pending(hero,TAG) and not run.guard_zone and not shield and not trapped and not exit_rush and hp > 0.30 and plates.grab_nearby_rune then
+	if not (snap and (ready or volley)) and not door_left and not fight.ship_pending(hero,TAG) and not run.guard_zone and not shield and not trapped and not exit_rush and not run.swing and plates.grab_nearby_rune then
 		local recent_aw_rune = fight.aw_rune_spawn_t and (t - fight.aw_rune_spawn_t) >= 0 and (t - fight.aw_rune_spawn_t) < 7.0
 		local rune_r = kiting_now and (recent_aw_rune and 240 or 180) or (recent_aw_rune and 560 or 420)
 		local in_sp_r = spot.active and spot.best and ui.spotlight and ui.spotlight:Get()
-		if plates.grab_nearby_rune(hero, rune_r, {in_spot = in_sp_r, avoid_mobs = kiting_now or close_melee > 0}) then return true end
+		if plates.grab_nearby_rune(hero, hp<=0.30 and 95 or rune_r, {regen=hp<=0.30, in_spot = in_sp_r, avoid_mobs = kiting_now or close_melee > 0}) then return true end
 	end
 
 	-- Gauge pack strength: weak 1-4 hit waves, early stages, and linear corridor rooms should be
@@ -5578,7 +5701,7 @@ function combat_step(hero, units, goal, pull, anchor, goal_final, exit_rush, doo
 	elseif not target and nearest and (threatened == 0 or safe_far_low) and hp < min_chase_hp and not evade then
 		-- Low-HP safety fallback (fixes 15s AFK freeze on Cogliacci at 3..14% HP when boss is ~2000u away!):
 		-- 1) First rush any safe nearby healing cube / HP orb / bonus life (respecting active spotlight!)
-		local hdrop, hinfo = nearest_pickup(hero, 2600, {fast = true, safe_only = true, heal_priority = true, heal_only = true, hp_thresh = 0.62, include_physical = true})
+		local hdrop, hinfo = nearest_pickup(hero, 2600, {fast = true, safe_only = true, heal_priority = true, heal_only = true, hp_thresh = 0.62, include_physical = true, safe_route = true})
 		if hdrop and hinfo and ((not spot.active) or spot.point_inside(hinfo.pos.x, hinfo.pos.y, 44)) then
 			if plates.approach_pickup(hero, hdrop, hinfo, 3.2) then
 				return true
@@ -5586,6 +5709,16 @@ function combat_step(hero, units, goal, pull, anchor, goal_final, exit_rush, doo
 		end
 		-- 2) If boss/enemy is way out of reach (> range + 260), hover closer at safe spell-cast orbit distance
 		--    so we keep casting wards/spells/lifesteal instead of idling near the arena wall.
+		if not is_boss_stage and not exit_rush and not is_rooted and not is_tethered
+			and not goal and wants("Survive") and not wants("DefeatBoss") then
+			local dest=scope.recover_wave(hero,units,pos,nearest,t,hp)
+			if dest then
+				run.flee_lock=nil
+				return move(dest.x,dest.y,"reposition")
+			end
+			set_task("hold","recover")
+			return true
+		end
 		if is_boss_stage then
 			if shared.dc_dodger_native_active and shared.dc_spotlight_active then
 				set_task("spotlight_in")
@@ -6111,7 +6244,7 @@ function fight_step(hero, units, on_the_move, no_attack, opts)
 	local is_lc = hkl:find("legion_commander", 1, true) ~= nil
 	if is_lc then
 		ctx.wave_age=run.stage_start_at and math.max(0,now()-run.stage_start_at)
-		if wants("Survive") and not wants("DefeatBoss") then ctx.wave_left=phase_left() end
+		if wants("Survive") and not wants("DefeatBoss") then ctx.survival_wave,ctx.wave_left=true,phase_left() end
 	end
 	-- Invoker: full 10-spell dynamic brain (casts ready D/F spells, minimal-orb burst invokes, auto-orbs)
 	-- CRITICAL: orbs & Invoke are instant 0-cast-point actions — NEVER return true on "invoke",
