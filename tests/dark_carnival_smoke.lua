@@ -27448,6 +27448,234 @@ if not profile or profile == "features" then
     buildProfiles423()
 end
 
+-- Simulated server snapshots for the two Cogliacci stages.
+if not profile or profile == "features" then
+    local function boxChecks424(ru)
+        language_ru=ru
+        widgets,orders,commands,config,requests={},{},{},{},{}
+        world.in_game,world.level,world.hud,world.t=true,"camp",nil,200
+        world.state=Enum.GameState.DOTA_GAMERULES_STATE_GAME_IN_PROGRESS
+        build_match()
+        local native=Menu.Create("Miscellaneous","Other","Dark Carnival","Main","Final Boss"):Switch("The Box Inventory Shuffle",true)
+        local _,api=inspected_session()
+        local s,B,hero,sh=api.storefront,api.B,world.hero,api.play.shared
+        local p,ui=api.play.use("assets.dc_menu"),s.ui
+        local radius,friends,panel,js=NPCs.InRadius,Heroes.InRadius,Panorama.GetPanelByName,Engine.RunScript
+        local units,count={},0
+        NPCs.InRadius=function() return units end
+        Heroes.InRadius=function() return {} end
+        Panorama.GetPanelByName=function() return {IsValid=function() return true end} end
+        Engine.RunScript=function(text)
+            if text:find("MOVE_ITEM",1,true) then count=count+1 end
+            return true
+        end
+        local function press(id)
+            local w=assert(p.start:Find(id))
+            w.callbacks[#w.callbacks](w)
+        end
+        local function warning()
+            local found
+            for _,n in ipairs(api.notices) do
+                if n.key=="box_warning" then assert(not found);found=n end
+            end
+            return found
+        end
+        local function check(dt)
+            world.t=world.t+(dt or 0.45)
+            B.update_swap_ui(hero,world.t)
+            return warning()
+        end
+        local function tick(dt,apply)
+            local before=count
+            check(dt)
+            B.try_swap_backpack()
+            local request=B.pending_swap
+            if count==before then return end
+            assert(count==before+1 and request and hero.items[request.src].idx==request.idx)
+            if apply~=false then
+                hero.items[request.src],hero.items[request.dst]=hero.items[request.dst],hero.items[request.src]
+            end
+            return request
+        end
+        local function box(x)
+            units={npc("npc_dota_cogliacci_summon_box",3,x,0)}
+        end
+        local function move(x,dt,apply)
+            units[1].pos=Vector(x,0,128)
+            return tick(dt,apply)
+        end
+        local items={"item_phase_boots","item_octarine_core","item_greater_crit","item_greater_crit","item_satanic","item_armlet"}
+        local original={}
+        hero.items,hero.pos,hero.mods={},Vector(0,0,128),{}
+        for i,k in ipairs(items) do original[i-1]=ability(k);hero.items[i-1]=original[i-1] end
+        hero.items[6],hero.items[7]=ability("item_belt_of_strength"),ability("item_cloak")
+        ui.auto_swap:Set(false)
+        ui.box_eul:Set(false)
+        ui.box_swap:Set(false)
+        ui.swap_health:Set(true)
+        ui.swap_only:Set(true)
+        ui.swap_limit:Set(1)
+        assert(native:Get() and ui.swap_mode:Get()==1)
+        press("Manual run")
+        assert(native:Get() and not ui.box_swap:Get())
+        for goal=0,3 do
+            p.start:Find("Collection goal"):Set(goal)
+            press("Farm achievements")
+            assert(ui.swap_mode:Get()==0 and ui.box_swap:Get() and ui.box_cycle:Get() and not native:Get())
+            assert(not ui.swap_health:Get() and not ui.swap_only:Get() and not ui.swap_limit:Visible())
+            press("Undo start")
+            assert(native:Get() and not ui.box_swap:Get() and not ui.box_cycle:Get())
+            assert(ui.swap_only:Get() and ui.swap_health:Get() and ui.swap_limit:Get()==1)
+        end
+        press("Normal run")
+        assert(not native:Get() and ui.box_swap:Get() and ui.box_cycle:Get() and not ui.swap_only:Get())
+        assert(not ui.auto_swap:Get() and not ui.box_eul:Get())
+        local extra=ability("item_mithril_hammer")
+        hero.items[8]=extra
+        sh.run_stage="combat_15_aghanim"
+        assert(not check())
+        sh.run_stage="combat_15_cogliacci"
+        local full=assert(check())
+        assert(full.en:find("backpack") and full.ru:find("рюкзаке") and full==check(),"missing or repeated full warning")
+        api.match.armed,api.match.on=true,false
+        assert(not check())
+        api.match.on=true
+        assert(check())
+        B.swap_rows[extra.name].w:Set(4)
+        assert(not check(),"substitute must count")
+        ui.box_swap:Set(false)
+        assert(check().en:find("swaps off"))
+        ui.swap_mode:Set(1)
+        assert(native:Get() and not check())
+        ui.swap_mode:Set(2)
+        assert(check().en:find("swaps off"))
+        ui.enable:Set(false)
+        assert(check().en:find("Build helper"))
+        press("Normal run")
+        assert(not check())
+        B.swap_rows[extra.name].w:Set(0)
+        hero.items[8]=nil
+        assert(not check())
+        assert(#B.box_plan(hero)==6)
+        box(610)
+        assert(not tick(0.2) and not tick(0.1) and not move(820,0.1),"static or receding box")
+        units[1].mods.modifier_dark_carnival_cogliacci_respawn_box=true
+        assert(not move(200,0.1))
+        box(1020)
+        assert(not tick(0.1))
+        local seen={}
+        for i=1,12 do
+            local q=assert(move(1020-i*60,0.05),"missing order "..i)
+            if i%2==1 then
+                assert(q.dst==8 and not seen[q.idx] and not q.restore)
+                seen[q.idx]=true
+            else
+                assert(q.src==8 and q.restore and original[q.dst].idx==q.idx)
+            end
+            assert(not warning(),"warned while using last free slot")
+        end
+        assert(not move(240,0.05) and B.box_layout.cycled==6 and B.box_layout.peak==1)
+        for i=0,5 do assert(hero.items[i]==original[i] and seen[original[i].idx]) end
+        units={}
+        tick(1)
+        assert(B.swap_report.cycled==6 and not B.box_layout)
+        sh.run_stage="combat_16_cogliacci_transformed"
+        box(190)
+        assert(not tick(0.2) and count==12,"re-cycled during 6s delay")
+        units={}
+        tick(1)
+        -- Reuse a single explicitly allowed substitute. Protect the other backpack items.
+        hero.items[8]=extra
+        B.swap_rows[extra.name].w:Set(4)
+        B.swap_rows[items[1]].w:Set(1)
+        B.swap_rows[items[5]].w:Set(3)
+        B.swap_rows[items[2]].w:Set(2)
+        box(1000)
+        assert(not tick(6.1))
+        for i=1,8 do
+            local q=assert(move(1000-i*70,0.05))
+            if i==1 then assert(q.src==1,"lost Hide first priority") end
+            assert(q.src~=0 and q.src~=4)
+        end
+        units={}
+        tick(0.05)
+        tick(1)
+        assert(hero.items[8]==extra and B.swap_report.cycled==4)
+        for i=0,5 do assert(hero.items[i]==original[i]) end
+        -- A command without a server response is not a successful move.
+        ui.swap_only:Set(true)
+        hero.items[8]=nil
+        box(195)
+        local q=assert(tick(7,false))
+        assert(q.src==1 and not tick(0.05) and B.box_layout.cycled==0 and B.pending_swap==q)
+        hero.items[q.src],hero.items[q.dst]=nil,hero.items[q.src]
+        ui.box_swap:Set(false)
+        local back=assert(tick(0.06))
+        assert(back.restore and back.dst==q.src)
+        units={}
+        tick(0.05)
+        tick(1)
+        assert(not B.box_layout and B.swap_report.cycled==1 and hero.items[1]==original[1])
+        ui.box_swap:Set(true)
+        box(185)
+        q=assert(tick(7))
+        hero.items[q.src]=extra
+        assert(not tick(0.06) and hero.items[q.src]==extra,"displaced a manual change")
+        hero.items[q.src]=nil
+        assert(tick(0.06).restore)
+        units={}
+        tick(0.06)
+        tick(1)
+        assert(hero.items[1]==original[1] and not B.box_layout)
+        -- The shop's regular 140ms interval must not serialize the six swaps.
+        -- A 60 Hz driver with the inventory two frames behind each order.
+        -- All twelve moves must be confirmed before a box at 1350 units/s hits.
+        ui.swap_only:Set(false)
+        B.swap_rows[items[1]].w:Set(0)
+        B.swap_rows[items[5]].w:Set(0)
+        local before=count
+        world.t=world.t+7
+        B._upd_next=world.t+1.5
+        box(1050)
+        local pending,due
+        for i=0,40 do
+            world.t=world.t+1/60
+            units[1].pos=Vector(1050-22.5*i,0,128)
+            if pending and i>=due then
+                hero.items[pending.src],hero.items[pending.dst]=hero.items[pending.dst],hero.items[pending.src]
+                pending=nil
+            end
+            local sent=count
+            s.build.OnUpdate()
+            if sent<count then
+                assert(not pending,"sent another swap before confirmation")
+                pending,due=assert(B.pending_swap),i+2
+            end
+        end
+        assert(count-before==12 and B.box_layout.cycled==6 and B.box_layout.cycle_time<0.5,count-before)
+        units={}
+        tick(1)
+        assert(not B.box_layout)
+        box(90)
+        assert(not tick(7),"started after contact")
+        box(1450)
+        assert(not tick(1) and not move(1400,0.10),"slow distant approach")
+        assert(move(1260,0.10),"missed early head-on approach")
+        units={}
+        assert(tick(0.06).restore)
+        tick(1)
+        units={}
+        ui.box_swap:Set(false)
+        assert(check())
+        press("Manual run")
+        assert(not check())
+        NPCs.InRadius,Heroes.InRadius,Panorama.GetPanelByName,Engine.RunScript=radius,friends,panel,js
+        io.stdout:write((ru and "RU" or "EN").." 4.2.4: presets, warnings, six fast swaps, substitute, delay and manual slots OK\n")
+    end
+    boxChecks424(false)
+    boxChecks424(true)
+end
+
 if not profile or profile == "game" then run_profile(run) end
 if not profile or profile == "features" then
     allyChecks403(); shopChecks403(); dodgeChecks403(); itemChecks403()

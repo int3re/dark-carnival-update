@@ -392,10 +392,13 @@ local function box_clearance(t)
 	return 0.27
 end
 
-local function box_near(hero,t,query)
+local function box_near(hero,t,query,cycle)
 	local h=Entity.GetAbsOrigin(hero)
 	local team=Entity.GetTeamNum(hero)
-	local units=NPCs.InRadius(h,1050,team,Enum.TeamType.TEAM_ENEMY)
+	-- Allow enough lead for twelve acknowledgements. At longer range
+	-- require a fast, nearly head-on approach and the same ally check.
+	local extended=cycle or (query and B.swap_custom and ui.box_swap:Get() and ui.box_cycle:Get())
+	local units=NPCs.InRadius(h,extended and 1450 or 1050,team,Enum.TeamType.TEAM_ENEMY)
 	local tracks=query or B.box_tracks
 	local eta,box,distance
 	local near,threat=false,false
@@ -418,7 +421,7 @@ local function box_near(hero,t,query)
 			end
 			w.seen=t
 			local dt=t-w.at
-			if dt>=(query and 0.035 or 0.075) then
+			if dt>=((query or cycle) and 0.035 or 0.075) then
 				local dx,dy=p.x-w.x,p.y-w.y
 				w.speed=math.sqrt(dx*dx+dy*dy)/dt
 				w.closing=(dx*(h.x-p.x)+dy*(h.y-p.y))/math.max(1,d*dt)
@@ -429,9 +432,13 @@ local function box_near(hero,t,query)
 			local chasing=w.closing>80 and w.closing>w.speed*0.68
 			local live=(not w.hit or t-w.hit<=0.55) and t-w.start<3.6
 				and (t-w.start<1.28 or w.speed>60) and (d<=215 or w.closing>=-60)
-			if live and (query or d<=math.min(1000,math.max(720,w.closing*0.65+160))) then
+			-- Losing all six bonuses on a stationary prop is expensive. Start a
+			-- rapid pass on an incoming track, or immediately at contact range.
+			if d>1050 and (not extended or w.closing<w.speed*0.96 or (w.relative or 0)<d-100) then goto next_box end
+			local incoming=cycle and not w.hit and (chasing or (d<=215 and not w.relative))
+			if live and (query or incoming or not cycle and d<=math.min(1000,math.max(720,w.closing*0.65+160))) then
 				local mine=true
-				if d>215 or query then
+				if d>215 or query or cycle then
 					for _,ally in ipairs(Heroes.InRadius(p,d,team,Enum.TeamType.TEAM_FRIEND,true,true) or {}) do
 						if ally~=hero and Entity.IsAlive(ally) and not NPC.IsIllusion(ally)
 							and (Entity.GetAbsOrigin(ally)-p):Length2D()+40<d then mine=false; break end
@@ -473,6 +480,7 @@ do
 	local function final()
 		return sh.run_stage=="combat_15_cogliacci" or sh.run_stage=="combat_16_cogliacci_transformed"
 	end
+	B.box_final=final
 	function sh.box_eta(unit,t)
 		if not final() or not unit or not Entity.IsAlive(unit) then return end
 		local id=Entity.GetIndex(unit)
@@ -640,7 +648,9 @@ local function send_swap(hero,best_bp,worst_main,t)
 	local ok,result=pcall(Engine.RunScript,js,hud)
 	if ok and result~=false then
 		B.pending_swap=ps
-		B.swap_next=t+0.045
+		-- Poll fast swaps on the next frame, never send a second order
+		-- before the server reports the previous destination.
+		B.swap_next=t+(B.box_layout and B.box_layout.cycle and 0.005 or 0.045)
 	else retry_swap(ps,t) end
 end
 
@@ -758,7 +768,8 @@ end
 
 function B.box_plan(hero,layout,t)
 	local list={}
-	local slots=math.min(3,math.max(1,ui.swap_limit:Get()))-(layout and layout.current or 0)
+	local cycle=layout and layout.cycle or (not layout and ui.box_cycle:Get())
+	local slots=cycle and 6 or math.min(3,math.max(1,ui.swap_limit:Get()))-(layout and layout.current or 0)
 	if slots<=0 then return list end
 	for i=0,5 do
 		local item=NPC.GetItemByIndex(hero,i)
@@ -767,11 +778,14 @@ function B.box_plan(hero,layout,t)
 			local retry=layout and B.swap_retry[Entity.GetIndex(item)]
 			local data=ITEM_DATA[name]
 			local rule=B.swap_rule(name)
-			local allowed=rule==2 or (rule==0 and not ui.swap_only:Get() and not (data and data.boots)
-				and not name:find("boots",1,true) and not name:find("satanic",1,true)
-				and not name:find("armlet",1,true) and not B.keep_for_fight(hero,name)
+			local hold=not cycle and ((data and data.boots) or name:find("boots",1,true) or name:find("satanic",1,true)
+				or name:find("armlet",1,true) or B.keep_for_fight(hero,name))
+			local allowed=rule==2 or (rule==0 and not ui.swap_only:Get() and not hold
 				and not (ui.swap_health:Get() and B.swap_hp_bonus(i,item,name)))
-			if allowed and (not layout or (layout[i] and layout[i].idx==Entity.GetIndex(item)))
+			local id=Entity.GetIndex(item)
+			local recent=cycle and layout and B.box_cooldowns and B.box_cooldowns[id]
+			if allowed and not (recent and recent.name==name and t<recent.until_t)
+				and (not layout or (layout[i] and layout[i].idx==id))
 				and B.is_cap_item(name,item) and (not retry or t>=retry.after) then
 				local ok,cost=pcall(Item.GetCost,item)
 				local price=B.item_cost(name,(ok and tonumber(cost)) or 0) or 0
@@ -799,6 +813,7 @@ local function watch_pack(hero,layout,t)
 			local main=layout.main[id]
 			if main and layout.owned[id]==Ability.GetName(item) then
 				count=count+1
+				if layout.cycle then layout.in_pack[id]=slot end
 				local late=layout.late[id]
 				if late then
 					-- The game applied an order past the confirmation window.
@@ -821,8 +836,41 @@ local function watch_pack(hero,layout,t)
 			end
 		end
 	end
+	-- Count a round trip only after observing this exact instance in both
+	-- locations. The six seconds are a retry guard, not proof of immunity.
+	if layout.cycle then
+		for id in pairs(layout.in_pack) do
+			local item=NPC.GetItemByIndex(hero,layout.main[id]-1)
+			if item and Entity.GetIndex(item)==id and Ability.GetName(item)==layout.owned[id] then
+				layout.in_pack[id]=nil
+				layout.cycled=layout.cycled+1
+				layout.cycle_time=t-layout.started
+				B.box_cooldowns[id]={name=layout.owned[id],until_t=t+6}
+			end
+		end
+	end
 	layout.current=count
 	layout.peak=math.max(count,layout.peak)
+end
+
+-- Return the currently borrowed slot immediately, even while the box is
+-- approaching. A manual replacement is never displaced. Normal recovery
+-- can still redirect the displaced item once the danger passes.
+local function return_cycle(hero,layout,t)
+	for id,slot in pairs(layout.in_pack) do
+		local item=NPC.GetItemByIndex(hero,slot)
+		local dst=layout.main[id]-1
+		local occupant=NPC.GetItemByIndex(hero,dst)
+		local substitute=layout[slot]
+		if item and Entity.GetIndex(item)==id and Ability.GetName(item)==layout.owned[id]
+			and (not occupant or (substitute and Entity.GetIndex(occupant)==substitute.idx
+				and Ability.GetName(occupant)==substitute.name)) then
+			send_swap(hero,{slot=slot,item=item,name=layout.owned[id]},
+				{slot=dst,item=occupant,name=occupant and substitute.name or "<empty>"},t)
+			if B.pending_swap then B.pending_swap.restore=true end
+			return
+		end
+	end
 end
 
 local function shelter(hero,t)
@@ -840,7 +888,8 @@ local function shelter(hero,t)
 		end
 		local name=item and Ability.GetName(item)
 		if item and B.swap_substitute(hero,name,item)
-			and not layout.owned[Entity.GetIndex(item)] then
+			and (not layout.owned[Entity.GetIndex(item)]
+				or (layout.cycle and layout[i] and layout[i].idx==Entity.GetIndex(item))) then
 			-- Only an explicitly marked backpack item may be exposed to theft.
 			local price=B.item_cost(name,0) or 0
 			if not dst or price<dst.price then dst={slot=i,item=item,name=name,price=price} end
@@ -945,6 +994,7 @@ local function recover_layout(hero,t)
 		if layout.hidden>0 or layout.seen_count>0 or layout.orders>0 then
 			local hp=Entity.GetMaxHealth(hero)
 			B.swap_report={hero=hero,at=t,peak=layout.peak,resumes=layout.resumes,
+				cycled=layout.cycled,cycle_time=layout.cycle_time or 0,
 				items=layout.sheltered,orders=layout.orders,confirmed=layout.hidden,elapsed=t-(layout.clear or t),redirected=layout.redirected,
 				locked=math.min(layout.restore_lock or 0,t-(layout.clear or t))}
 			if layout.peak==0 then
@@ -955,6 +1005,9 @@ local function recover_layout(hero,t)
 			end
 			Log.Write(string.format("[Build] Ящик · команд %d, подтверждено %d, в рюкзаке замечено %d, одновременно %d, контроль %.2f с, всего %.2f с, блокировка возврата %.2f с, повторных угроз при возврате %d",
 				layout.orders,layout.hidden,layout.seen_count,layout.peak,layout.locked,t-layout.started,B.swap_report.locked,layout.resumes or 0))
+			if layout.cycle then
+				Log.Write(string.format("[Build] Ящик · быстрый свап · вернул %d за %.2f с",layout.cycled,layout.cycle_time or 0))
+			end
 			if hp<layout.hp and layout.peak>0 then B.box_recovery={at=t,hp=layout.hp} end
 		end
 		B.box_layout=nil
@@ -977,21 +1030,23 @@ function B.try_swap_backpack(drain_only)
 	local enabled=not drain_only and B.swap_custom and selfplay_on()
 	-- Changing modes must still settle the moves started by our controller.
 	if not enabled and not (B.box_layout or B.pending_swap) then return end
-	local protect=enabled and ui.box_swap:Get()
-	local auto=enabled and ui.auto_swap:Get()
+	local playing=enabled and scope.routines.autoplay_state()
+	local protect=playing and ui.box_swap:Get()
+	local cycle=protect and ui.box_cycle:Get()
+	local auto=playing and ui.auto_swap:Get()
 	local hero=Heroes.GetLocal()
 	if not hero or not Entity.IsAlive(hero) or shop_open() then
 		if B.box_layout then B.box_layout.paused=true end
 		return
 	end
 	local t=GameRules.GetGameTime()
-	if enabled and not B.pending_swap and not B.box_layout then
+	if playing and not B.pending_swap and not B.box_layout then
 		if B.box_self_save(hero,t) or B.box_eul_hold then return end
 	end
 	if hero~=B.swap_hero or t<(B.swap_last or -1) then
 		B.swap_hero,B.swap_origin,B.swap_retry,B.box_layout=hero,{},{},nil
 		B.pending_swap,B._swap_skip_sig,B.swap_next,B.box_until=nil,nil,0,nil
-		B.box_tracks,B.box_recovery,B.swap_report={},nil,nil
+		B.box_tracks,B.box_recovery,B.swap_report,B.box_cooldowns={},nil,nil,{}
 	end
 	if t<B.swap_next then return end
 	local check=B.box_recovery
@@ -1003,7 +1058,8 @@ function B.try_swap_backpack(drain_only)
 		end
 	end
 	if not (protect or auto or B.pending_swap or B.box_layout or B.box_recovery) then return end
-	B.swap_last,B.swap_next=t,t+((B.pending_swap or B.box_layout) and 0.045 or 0.14)
+	local scanning=cycle and B.box_final()
+	B.swap_last,B.swap_next=t,t+((B.pending_swap or B.box_layout or scanning) and 0.045 or 0.14)
 	local free={}
 	for slot=0,5 do
 		local item=NPC.GetItemByIndex(hero,slot)
@@ -1040,6 +1096,9 @@ function B.try_swap_backpack(drain_only)
 			end
 			B.swap_retry[ps.idx]=nil
 		elseif t-ps.sent<(B.box_layout and 0.38 or 0.85) and (not cur or Ability.GetName(cur)==ps.old_name) then
+			-- A missing first-frame receipt must not insert the background
+			-- scan interval between each pair of inventory moves.
+			if B.box_layout and B.box_layout.cycle then B.swap_next=t+0.005 end
 			return
 		else
 			local layout=B.box_layout
@@ -1090,7 +1149,7 @@ function B.try_swap_backpack(drain_only)
 	local blocked=NPC.IsStunned(hero) or NPC.IsChannellingAbility(hero)
 	if blocked and not B.box_layout then return end
 	local near,threat=false,false
-	if protect or B.box_layout then near,threat=box_near(hero,t) end
+	if protect or B.box_layout then near,threat=box_near(hero,t,nil,cycle) end
 	if threat then
 		local delay=box_clearance(t)
 		-- Once a series starts, keep the same delay for the tail of the
@@ -1137,6 +1196,16 @@ function B.try_swap_backpack(drain_only)
 			layout.locked_since=nil
 		end
 	end
+	-- A confirmed outbound move always gets its matching return, even
+	-- after the threat disappears or the player stops automation.
+	local active=B.box_layout
+	if active and active.cycle and active.current>0 then
+		if threat then active.expires,active.clear=t+15,nil end
+		if t<=active.expires and (threat or t<(B.box_until or 0)) then
+			return_cycle(hero,active,t)
+			return
+		end
+	end
 	-- A mode change cancels future shelter orders. Never expose the items
 	-- already in our care until the theft window closes.
 	if threat and not protect and B.box_layout then
@@ -1161,13 +1230,16 @@ function B.try_swap_backpack(drain_only)
 					layout.main[original.idx]=i+1
 				end
 			end
+			if cycle then
+				layout.cycle,layout.cycled,layout.in_pack=true,0,{}
+			end
 			B.box_layout=layout
 			watch_pack(hero,layout,t)
 		end
 		B.box_layout.expires,B.box_layout.clear=t+15,nil
 		B.swap_next=t+0.045
 		-- An empty MAIN slot does not consume any backpack capacity.
-		if #free<5 or (#free==5 and B.box_layout.guard_last) then shelter(hero,t) end
+		if #free<5 or (#free==5 and (B.box_layout.cycle or B.box_layout.guard_last)) then shelter(hero,t) end
 		return
 	end
 	if B.box_layout then B.box_layout.clear=B.box_layout.clear or t end

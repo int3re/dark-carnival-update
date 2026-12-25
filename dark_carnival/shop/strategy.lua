@@ -975,7 +975,9 @@ function build.OnUpdate()
 	end
 	-- Settle pending moves even when self-play was switched off and every
 	-- frame is slower than the overlay refresh interval.
-	if (B.pending_swap or B.box_layout) and not buyer.socket and not buyer.tool_job
+	local sweep=B.swap_custom and ui.box_swap:Get() and ui.box_cycle:Get() and B.box_final()
+		and routines.autoplay_state() and not pve_shared.in_airlock
+	if (B.pending_swap or B.box_layout or sweep) and not buyer.socket and not buyer.tool_job
 		and (t_upd < (B._upd_next or 0) or not selfplay_on()) then
 		B.try_swap_backpack()
 	end
@@ -1040,7 +1042,7 @@ function build.OnUpdate()
 		end
 	elseif selfplay_on() and not buyer.socket and not buyer.tool_job then
 		B.try_swap_backpack()
-		if not B.pending_swap then B.try_auto_socket_loose(false) end
+		if not B.pending_swap and not B.box_layout then B.try_auto_socket_loose(false) end
 	end
 end
 
@@ -1070,6 +1072,8 @@ function build.OnDraw()
 end
 
 function build.OnGameEnd()
+	B.clear_box_warning()
+	B.box_cooldowns=nil
 	buyer.reroll_round=nil
 	B.reset_forecast()
 	B.clear_box_eul()

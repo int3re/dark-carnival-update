@@ -8,6 +8,9 @@ local function label(id)
     return panel:Find(id) or panel:Label(id)
 end
 local state,keys=label("Run status"),label("Current binds")
+local protection=label("Box protection")
+protection:ToolTip(tr("Лавка → Свап предметов. Для быстрого свапа хватит одного свободного места или разрешённой подмены. Бонусы вернутся примерно через 6 с.",
+    "Shop → Item swaps. Fast swaps need one free backpack slot or an allowed substitute. Bonuses take about 6s to return."))
 keys:ToolTip(tr("Пауза меняется в «Бот → Автоигра». Клавиша комбо — в «Бой (вручную) → Ручное комбо».",
     "Change Pause in Autoplay → Self-Play and Combo Key in Combat → Combo."))
 local function button(id,title,tip,cb)
@@ -47,7 +50,7 @@ local targets=tr({"Сувениры","Реликвии","Сувениры + ре
                  {"Souvenirs","Relics","Souvenirs + relics","Heroes 5+"})
 local modes={4,5,6,7}
 local titles={[4]=targets[1],[5]=targets[2],[6]=targets[3],[7]=targets[4],[3]=targets[4]}
-local old_state,old_keys,next_check
+local old_state,old_keys,old_box,next_check
 local function refresh()
     local playing=scope.routines.autoplay_state()
     local mode
@@ -60,6 +63,12 @@ local function refresh()
         if bot.manual_dodge:Get() and bot.native_dodge:Get() then mode=tr("Ручная игра · доджер","Manual · dodger") end
     end
     if old_state~=mode then old_state=mode;state:ForceLocalization(mode) end
+    local box=bot.enable:Get() and P.box_status() or false
+    if box~=old_box then
+        protection:Visible(box~=false)
+        if box then protection:ForceLocalization(box) end
+        old_box=box
+    end
     local text=tr("Пауза ","Pause ")..binding(bot.key)..tr(" · Комбо "," · Combo ")..binding(combo.key)
     if old_keys~=text then old_keys=text;keys:ForceLocalization(text) end
 end
@@ -85,6 +94,8 @@ local function preset(mode)
             {bot.sideshows,true},{bot.native_games,true},
             {shop.enable,true},{shop.adaptive,true},{shop.meta,true},{shop.build_mode,1},
             {shop.auto_pin,true},{shop.ach_buy,collection},
+            {shop.swap_mode,0},{shop.box_swap,true},{shop.box_cycle,true},
+            {shop.swap_only,false},{shop.swap_health,false},
             {ach.souvenirs,mode==4 or mode==6},
             {pick.farm,false},{pick.unlock,false},{ach.diff5_buy,false},
             {pick.pick_mode,farm and mode or 0},{pick.auto_pick,farm},{pick.ready,farm},
@@ -150,16 +161,18 @@ local function apply(mode)
     if P.refresh_setup then P.refresh_setup() end
     refresh()
 end
+local protection_tip=tr(" Включает быстрый свап от гробов Кольяччи. Бонусы предметов временно пропадут.",
+    " Enables fast swaps against Cogliacci’s boxes. Item bonuses temporarily deactivate.")
 button("Normal run",tr("Автоматическое прохождение","Automatic run"),
     tr("Выберите героя сами. Бот играет, покупает по адаптивной мете и проходит этапы. Поиск матча вручную.",
-       "Pick and ready manually. Autoplay with adaptive builds. Start the queue yourself."),function() apply("normal") end)
+       "Pick and ready manually. Autoplay with adaptive builds. Start the queue yourself.")..protection_tip,function() apply("normal") end)
 local goal=panel:Find("Collection goal") or panel:Combo("Collection goal",targets,0)
 goal:ForceLocalization(tr("Цель фарма","Achievement goal"))
 goal:ToolTip(tr("Выберите цель, затем нажмите «Фарм достижений». Сложность 5+ выберите в самой игре.",
     "Choose a goal, then press Farm achievements. Set difficulty 5+ in game."))
 button("Farm achievements",tr("Фарм достижений","Farm achievements"),
     tr("Автовыбор и готовность. Для коллекций включаются покупки за золото. Новые герои за шестерёнки не открываются.",
-       "Auto pick and ready. Collections allow achievement purchases with gold. No hero unlocks with cogs."),
+       "Auto pick and ready. Collections allow achievement purchases with gold. No hero unlocks with cogs.")..protection_tip,
     function() apply(modes[goal:Get()+1] or 4) end)
 button("Manual run",tr("Ручная игра","Manual play"),
     tr("Отключить бота, автовыбор и автоготовность. Оставить ручное комбо и уклонение. Бинды сохраняются.",

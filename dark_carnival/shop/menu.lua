@@ -149,8 +149,12 @@ do
 		or "Only bring items marked Equip out of the backpack. Box recovery is independent.")
 	ui.box_swap = inventory:Find("Protect Items From Cogliacci") or inventory:Switch("Protect Items From Cogliacci", true, "\u{f3ed}")
 	ui.box_swap:ForceLocalization(language_code=="ru" and "Прятать вещи от Кольяччи" or "Protect items from Cogliacci")
-	ui.box_swap:ToolTip(language_code=="ru" and "В автоигре прячет до трёх вещей. Сначала занимает свободные ячейки, потом меняет с вещами «Подмена». После угрозы возвращает свои вещи в прежние слоты."
-		or "Hide up to three items during autoplay. Use empty backpack slots first, then slots marked Substitute. Restore the original positions when safe.")
+	ui.box_swap:ToolTip(ru and "В автоигре использует пустые ячейки рюкзака или «Подмену». Без быстрого свапа оставляет там до трёх вещей до конца угрозы."
+		or "During autoplay, use empty backpack slots or substitutes. With fast swaps off, hold up to three items until the danger passes.")
+	ui.box_cycle=inventory:Find("Fast box swaps") or inventory:Switch("Fast box swaps",false)
+	ui.box_cycle:ForceLocalization(ru and "Быстрый свап · до 6 вещей" or "Fast swaps · up to 6 items")
+	ui.box_cycle:ToolTip(ru and "По очереди отправляет вещи в рюкзак и сразу возвращает. Хватит одной ячейки. Бонусы, включая здоровье, пропадут примерно на 6 с. Кража всё ещё возможна. «Не трогать» и «В основу» сохраняются."
+		or "Move each eligible item to the backpack and back immediately. One slot is enough. Bonuses including HP deactivate for about 6s. Theft is still possible. Never move and Equip are respected.")
 	ui.swap_limit=inventory:Find("Shelter Limit") or inventory:Slider("Shelter Limit",1,3,3,"%d")
 	ui.swap_limit:ForceLocalization(ru and "Сколько вещей прятать" or "Max items to hide")
 	ui.swap_limit:ToolTip(ru and "Максимум вещей в рюкзаке от ящика за один раз. После возврата бонусы могут быть недоступны ещё 6 секунд. Уменьшите лимит или выберите «Не трогать» для важных вещей."
@@ -177,8 +181,8 @@ do
 	result_help=ru and "Последний проезд. Сколько вещей одновременно было в рюкзаке и за сколько секунд после опасности они вернулись в свои слоты. Игровая задержка бонусов считается отдельно."
 		or "Last pass. Peak number of sheltered items and time to restore their slots after the threat. Item bonuses can reactivate later."
 	ui.swap_result:ToolTip(result_help)
-	plan_help=ru and "Показаны номера слотов в порядке переноса от ящика. Доступны свободные места и разрешённые подмены. При равной цене первым идёт меньший номер."
-		or "Main slots in hiding order, limited by empty backpack slots and allowed substitutes. Equal prices use the lower slot first."
+	plan_help=ru and "Порядок переноса от ящика. Быстрый свап использует одно и то же место по очереди. При равной цене первым идёт меньший номер."
+		or "Main slots in hiding order. Fast swaps reuse a single backpack slot. Equal prices use the lower slot first."
 	ui.swap_plan:ToolTip(plan_help)
 	local ab_menu = PAGES.group(PAGES.shop, "Auto-Buy")
 	ab_menu:ForceLocalization(language_code == "ru" and "Автозакупка" or "Auto-buy")
@@ -377,6 +381,52 @@ do
 	end
 	B.swap_rule=rule
 	B.swap_rows=rows
+	-- Share the existing, throttled inventory preview with Quick start and
+	-- the in-game notice. A slot in use by our own swap isn't a full pack.
+	local shared=use("assets.dc_shared")
+	local pack_full,warning
+	local function box_issue()
+		if B.swap_native or B.box_native_paused or waiting then return end
+		if not ui.enable:Get() then return "helper" end
+		if not B.swap_custom or not ui.box_swap:Get() then return "off" end
+		if pack_full and not B.pending_swap and not (B.box_layout and B.box_layout.current>0) then return "full" end
+	end
+	local messages={
+		helper={"Гробы · включите «Лавка → Помощник сборки»","Boxes · enable Shop → Build helper"},
+		off={"Гробы · свап выключен. Проверьте «Лавка → Свап предметов»","Box swaps off. Check Shop → Item swaps"},
+		full={"Гробы · освободите место в рюкзаке или выберите «Подмена»","Boxes · free a backpack slot or mark a Substitute"},
+	}
+	function PAGES.box_status()
+		local issue=box_issue()
+		if issue then return messages[issue][ru and 1 or 2] end
+		if B.box_native_paused or B.box_eul_hold then return ru and "Гробы · сначала Еул" or "Boxes · cyclone first" end
+		if B.swap_native or waiting then return ru and "Гробы · Umbrella" or "Boxes · Umbrella" end
+		return ui.box_cycle:Get() and (ru and "Гробы · быстрый свап" or "Boxes · fast swaps")
+			or (ru and "Гробы · прятать до конца угрозы" or "Boxes · hold until safe")
+	end
+	function B.clear_box_warning()
+		pack_full=nil
+		if not warning then return end
+		warning=nil
+		local notices=routines.notices
+		for i=#notices,1,-1 do
+			if notices[i].key=="box_warning" then table.remove(notices,i) end
+		end
+	end
+	local function check_protection(hero,full)
+		local issue
+		pack_full=full
+		if hero and B.box_final() and not shared.in_airlock and routines.autoplay_state() and Entity.IsAlive(hero) then
+			issue=box_issue()
+		end
+		if issue==warning then return end
+		B.clear_box_warning()
+		pack_full,warning=full,issue
+		if issue then
+			routines.notice("box_warning",messages[issue][1],messages[issue][2])
+			Log.Write("[Build] "..messages[issue][1])
+		end
+	end
 	local function refresh_rows(hero)
 		local show=B.swap_custom and (ui.auto_swap:Get() or ui.box_swap:Get())
 		local visible,priority,capacity,equipped={},0,0,0
@@ -392,6 +442,7 @@ do
 				end
 			end
 		end
+		check_protection(hero,hero and show and capacity==0)
 		for name,row in pairs(rows) do
 			local slot=visible[name]
 			if slot~=row.slot or not row.ready then
@@ -425,12 +476,13 @@ do
 		local plan,risk,names
 		if hero and show and ui.box_swap:Get() and B.box_plan then
 			if B.box_layout then
-				plan=(ru and "В рюкзаке · " or "Sheltered · ")..B.box_layout.current
+				plan=B.box_layout.cycle and (ru and "Вернул вещей · " or "Items cycled · ")..B.box_layout.cycled
+					or (ru and "В рюкзаке · " or "Sheltered · ")..B.box_layout.current
 			elseif capacity>0 then
 				local list=B.box_plan(hero)
 				local slots={}
 				local important,selected={},{}
-				for i=1,math.min(capacity,#list) do
+				for i=1,(ui.box_cycle:Get() and #list or math.min(capacity,#list)) do
 					local row=list[i]
 					slots[i]=tostring(row.slot+1)
 					selected[i]=slots[i].." · "..title(row.name)
@@ -439,7 +491,9 @@ do
 				if #important>0 then risk=(ru and "Риск снижения HP · " or "HP at risk · ")..table.concat(important,", ") end
 				if #slots>0 then
 					names=table.concat(selected,"\n")
-					plan=(ru and "Спрячет слоты · " or "Will hide · ")..table.concat(slots,", ")
+					local prefix=ui.box_cycle:Get() and (ru and "Порядок свапа · " or "Fast swap order · ")
+						or (ru and "Спрячет слоты · " or "Will hide · ")
+					plan=prefix..table.concat(slots,", ")
 				else
 					plan=ru and "Нет вещей для ящика" or "No items to hide"
 				end
@@ -464,6 +518,8 @@ do
 					result=ru and "Вернулись не все вещи" or "Restore incomplete"
 				elseif last.peak==0 then
 					result=ru and "Ящик · перенос не подтверждён" or "Box · no confirmed move"
+				elseif last.cycled then
+					result=string.format(ru and "Быстрый свап · вернул %d за %.2f с" or "Fast swaps · %d returned in %.2fs",last.cycled,last.cycle_time)
 				else
 					result=string.format(ru and "Ящик · %d шт. · возврат %.2f с" or "Box · %d held · back in %.2fs",last.peak,last.elapsed)
 				end
@@ -606,11 +662,12 @@ do
 		if text~=previous_status or changed then
 			ui.swap_status:ForceLocalization(text)
 			ui.auto_swap:Visible(ours)
-			ui.equip_only:Visible(ours and ui.auto_swap:Get())
+				ui.equip_only:Visible(ours and ui.auto_swap:Get())
 			ui.box_swap:Visible(ours)
-			ui.swap_limit:Visible(ours and ui.box_swap:Get())
+			ui.box_cycle:Visible(ours and ui.box_swap:Get())
+			ui.swap_limit:Visible(ours and ui.box_swap:Get() and not ui.box_cycle:Get())
 			ui.swap_only:Visible(ours and ui.box_swap:Get())
-		ui.swap_health:Visible(ours and ui.box_swap:Get())
+			ui.swap_health:Visible(ours and ui.box_swap:Get())
 			previous_status=text
 			invalidate()
 		end
@@ -639,13 +696,15 @@ do
 		if not ui.box_eul:Get() then B.hold_box_native(false) end
 	end)
 	local function visibility()
-		ui.swap_limit:Visible(B.swap_custom and ui.box_swap:Get())
+		ui.box_cycle:Visible(B.swap_custom and ui.box_swap:Get())
+		ui.swap_limit:Visible(B.swap_custom and ui.box_swap:Get() and not ui.box_cycle:Get())
 		ui.swap_only:Visible(B.swap_custom and ui.box_swap:Get())
 		ui.swap_health:Visible(B.swap_custom and ui.box_swap:Get())
 		ui.equip_only:Visible(B.swap_custom and ui.auto_swap:Get())
 		invalidate()
 	end
 	ui.box_swap:SetCallback(visibility)
+	ui.box_cycle:SetCallback(visibility)
 	ui.auto_swap:SetCallback(visibility)
 	ui.swap_limit:SetCallback(invalidate)
 	ui.swap_only:SetCallback(invalidate)
