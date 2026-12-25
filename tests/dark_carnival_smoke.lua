@@ -27676,6 +27676,92 @@ if not profile or profile == "features" then
     boxChecks424(true)
 end
 
+if not profile or profile == "features" then
+    local function dodgerSetupChecks(ru)
+        language_ru=ru
+        widgets,orders,commands,config,requests={},{},{},{},{}
+        world.in_game,world.level,world.hud,world.t=true,"camp",nil,200
+        world.state=Enum.GameState.DOTA_GAMERULES_STATE_GAME_IN_PROGRESS
+        build_match()
+        world.hero.name="npc_dota_hero_axe_dc"
+        local prefix="Miscellaneous/Other/Dark Carnival/"
+        local master=group_of(prefix.."Main/General"):Switch("Enable Dark Carnival",true)
+        local game=group_of(prefix.."Main/Minigames Helpers"):Switch("Tightrope Helper",true)
+        local combo=group_of("Heroes/Hero List/Axe/Main Settings/Hero Settings"):Switch("Auto Combo",true)
+        local global=group_of("General/Main/Dodger/Main/General"):Switch("Enable",true)
+        local carnival=group_of(prefix.."Main/Dodger"):Switch("Enable Dodger",true)
+        local unrelated=group_of(prefix.."Main/Dodger"):Switch("Dodge Toward Boss",true)
+        local _,api=inspected_session()
+        local p=api.play.use("assets.dc_menu")
+        local bot=p.bot_ui
+        local D=api.play.use("assets.dc_dodger")
+        local setup
+        for _,m in ipairs(api.play.modules) do if m[1]=="first_run" then setup=m[2] end end
+        local version=prefix.."Dark Carnival/Version/"
+        local checks=assert(widgets[version.."Native dodger checks"])
+        local apply=assert(widgets[version.."Apply combat setup"])
+        local back=assert(widgets[bot.native_dodge.path:match("(.+/)").."Restore Umbrella dodger"])
+        local function press(btn) btn.callbacks[#btn.callbacks](btn) end
+        local function verify()
+            assert(not global:Get() and not carnival:Get() and bot.native_dodge:Get())
+            assert(master:Get() and game:Get() and unrelated:Get())
+            assert(checks:Visible() and checks.text:find(ru and "Балаган выкл." or "Carnival off",1,true),checks.text)
+        end
+        p.combo_ui.enable:Set(false)
+        bot.enable:Set(false)
+        bot.manual_dodge:Set(true)
+        bot.native_dodge:Set(true)
+        p.refresh_setup()
+        verify()
+        assert(combo:Get() and D.umbrella_notice.mask==3,"dodge-only setup changed hero combo")
+        D.reset()
+        verify()
+        -- The menu can re-enable a switch without reloading Lua.
+        global:Set(true)
+        local clock=os.clock
+        os.clock=function() return clock()+1 end
+        setup.OnUpdate()
+        os.clock=clock
+        verify()
+        press(back)
+        p.refresh_setup()
+        assert(global:Get() and carnival:Get() and not checks:Visible() and not bot.native_dodge:Get())
+        bot.manual_dodge:Set(false)
+        p.setup:Set(false)
+        press(apply)
+        verify()
+        assert(bot.manual_dodge:Get() and not bot.enable:Get() and not p.combo_ui.enable:Get() and combo:Get())
+        setup.OnPreReload()
+        assert(global:Get() and carnival:Get())
+        widgets[global.path],widgets[carnival.path]=nil,nil
+        global=group_of("General/Main/Dodger//General"):Switch("Enable",false)
+        bot.enable:Set(true)
+        api.match.armed,api.match.on=true,true
+        setup.OnGameRulesStateChange()
+        assert(checks.text:find(ru and "не найден" or "not found",1,true),checks.text)
+        carnival=group_of(prefix.."/Dodger"):Switch("Enable Dodger",true)
+        p.refresh_setup()
+        verify()
+        assert(D.umbrella_notice.mask==2)
+        api.match.on=false
+        p.refresh_setup()
+        assert(not global:Get() and carnival:Get() and not checks:Visible())
+        api.match.on=true
+        local set=carnival.Set
+        carnival.Set=function() return false end
+        p.refresh_setup()
+        assert(carnival:Get() and checks.text:find(ru and "конфликт" or "conflict",1,true),checks.text)
+        carnival.Set=set
+        p.refresh_setup()
+        verify()
+        setup.OnGameEnd()
+        assert(not global:Get() and carnival:Get() and master:Get() and game:Get())
+        io.stdout:write((ru and "RU" or "EN").." dodger setup: manual without combo, both native switches, retry, pause and restore OK\n")
+    end
+    dodgerSetupChecks(false)
+    dodgerSetupChecks(true)
+end
+
 if not profile or profile == "game" then run_profile(run) end
 if not profile or profile == "features" then
     allyChecks403(); shopChecks403(); dodgeChecks403(); itemChecks403()

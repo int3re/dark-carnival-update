@@ -5179,12 +5179,18 @@ do
     if saved>0 then publish(false,false) end
     local function apply(control,active)
         if not active and not control.changed then return true end
-        local w=find_widget(table.unpack(control.path))
-        if not w then return active or not control.changed end
+        local path=control.path
+        local w=find_widget(table.unpack(path))
+        -- Like the native minigame helpers, some builds omit the Main page.
+        -- Keep the exact group and switch names, especially "Enable Dodger".
+        if not w then w=find_widget(path[1],path[2],path[3],"",path[5],path[6]) end
+        if not w then
+            control.state="missing"
+            return active or not control.changed
+        end
         local enabled=w:Get()
         if type(enabled)~="boolean" then return false end
         if active then
-            verified=verified+1
             if enabled then
                 -- If Set or the readback throws, retain the duty to restore.
                 control.changed=true
@@ -5207,9 +5213,17 @@ do
         verified=0
         local ok,replaced=true,false
 		for _,c in ipairs(controls) do
-			local called,matched,toggled=pcall(apply,c,active)
+            c.state=nil
+            local called,matched,toggled=pcall(apply,c,active)
             if toggled then replaced=true end
-			if not called or not matched then ok=false end
+            if not called or not matched then
+                ok=false
+                c.state="conflict"
+            elseif active and not c.state then
+                -- Only a boolean OFF readback counts as a verified switch.
+                c.state="off"
+                verified=verified+1
+            end
 		end
         publish(active,ok,replaced)
 		return ok
@@ -5234,7 +5248,7 @@ do
         if active then
             setup_active=true
             local ok=D.sync_umbrella(true)
-            return ok,verified
+            return ok,verified,controls[1].state,controls[2].state
         end
         if setup_active then
             setup_active=false

@@ -22,9 +22,22 @@ auto:ToolTip(ru and "Временно отключает дублирующие 
     or "Temporarily pauses duplicate auto pick, combo, Armlet and shop hints. Enables Umbrella minigame helpers. Our dodger temporarily disables both Umbrella dodgers even when automatic setup is off. Restore them in Autoplay → Controls and dodging.")
 local apply=settings:Find("Apply combat setup") or settings:Button("Apply combat setup",function() end)
 apply:ForceLocalization(ru and "Настроить совместимость" or "Set up compatibility")
-apply:ToolTip(ru and "Включить автонастройку и наш доджер. Вне матча настройки применятся при запуске бота. Не включает автоигру, поиск или автопринятие."
-    or "Enable automatic setup and our dodger. Outside a match, apply when autoplay starts. Leaves autoplay, queue and match acceptance unchanged.")
+apply:ToolTip(ru and "Включает доджер Curtain Call. Если бот выключен, включает уклонение при ручной игре. В матче временно отключает общий доджер Umbrella и доджер Балагана. Автоигру и поиск не запускает."
+    or "Enable the Curtain Call dodger, including manual dodging if autoplay is off. Temporarily disable both Umbrella dodgers in the event. Does not start autoplay or matchmaking.")
 local status=settings:Find("Setup status") or settings:Label("Setup status")
+local checks=settings:Find("Native dodger checks") or settings:Label("Native dodger checks")
+checks:Visible(false)
+local labels=ru and {off="выкл.",missing="не найден",conflict="конфликт"}
+    or {off="off",missing="not found",conflict="conflict"}
+local last_checks
+local function show_checks(global,event)
+    local text=global and ((ru and "Umbrella · общий " or "Umbrella · global ")..labels[global]
+        ..(ru and " · Балаган " or " · Carnival ")..labels[event])
+    if text==last_checks then return end
+    last_checks=text
+    if text then checks:ForceLocalization(text) end
+    checks:Visible(text~=nil)
+end
 local last_status,next_setup,stopped=nil,0,false
 local notices,notice=scope.routines.notices,scope.routines.notice
 local notice_font
@@ -184,6 +197,7 @@ end
 local function release_setup(selecting)
     sync_native(false,selecting)
     dodger.setup_umbrella(false)
+    show_checks()
     local ok=hero_setup(nil)
     report(not ok and (ru and "Восстанавливаю профиль" or "Restoring profile")
         or (auto:Get() and waiting or disabled))
@@ -205,17 +219,22 @@ local function setup(force)
             or state==(gs.DOTA_GAMERULES_STATE_STRATEGY_TIME or 3)))
     end
     local bot=PAGES.bot_ui
-    local manual=not bot.enable:Get() and bot.manual_dodge:Get() and PAGES.combo_ui and PAGES.combo_ui.enable:Get()
-    if not (playing or manual) then return release_setup() end
+    -- Match the manual dodger's activation in selfplay/brain. The combo
+    -- toggle controls hero automation only, never ownership of dodging.
+    local manual=not bot.enable:Get() and bot.manual_dodge:Get()
+    local manual_combo=manual and PAGES.combo_ui and PAGES.combo_ui.enable:Get()
+    local use_own=own:Get() and (playing or manual)
+    if not (playing or manual_combo or use_own) then return release_setup() end
     sync_native(playing,false)
+    local ok,n,global,event=dodger.setup_umbrella(use_own,force)
+    show_checks(global,event)
     local hero=Heroes.GetLocal()
-    local name=hero and (manual or fighting) and display_name(hero) or nil
+    local needs_combo=(playing and fighting) or manual_combo
+    local name=hero and needs_combo and display_name(hero) or nil
     local combo_ok=hero_setup(name)
-    local use_own=own:Get()
-    local ok,n=dodger.setup_umbrella(use_own,force)
     if not ok then report(ru and "Конфликт доджеров" or "Dodger conflict")
     elseif use_own and n<2 then report(ru and "Проверено доджеров "..n.."/2" or "Dodgers checked "..n.."/2")
-    elseif not combo_ok or (fighting and not name) then report(ru and "Комбо не найдено" or "Combo unavailable")
+    elseif not combo_ok or (needs_combo and not name) then report(ru and "Комбо не найдено" or "Combo unavailable")
     else
         local state=use_own and (ru and "Доджер" or "Dodger") or "Umbrella"
         report(name and name.." · "..state or state)
@@ -225,6 +244,8 @@ PAGES.refresh_setup=function() setup(true) end
 auto:SetCallback(PAGES.refresh_setup)
 apply:SetCallback(function()
     local _,_,own=scope.routines.autoplay_state()
+    local bot=PAGES.bot_ui
+    if not bot.enable:Get() and not bot.manual_dodge:Get() then bot.manual_dodge:Set(true) end
     if not own:Get() then own:Set(true) end
     if not auto:Get() then auto:Set(true) end
     setup(true)
