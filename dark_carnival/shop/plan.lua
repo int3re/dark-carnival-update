@@ -1247,9 +1247,7 @@ local function item_icon(item)
 		return image("panorama/images/items/dark_carnival_game_mode/dark_carnival_relic_" .. relic .. "_png.vtex_c")
 			or image("panorama/images/dota_plus/relic_icon_png.vtex_c")
 	end
-	local data = ITEM_DATA[item]
-	local tex = data and data.tex or item:sub(6):gsub("^dc_", "")
-	return image("panorama/images/items/" .. tex .. "_png.vtex_c")
+	return image(scope.item_icon_path(item))
 end
 
 B.image_tints = {}

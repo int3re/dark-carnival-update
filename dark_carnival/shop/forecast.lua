@@ -5,11 +5,12 @@ local cfg=scope.Config
 local function tr(ru,en) return P.is_ru and ru or en end
 local group=P.group(P.shop,"Build plan")
 group:ForceLocalization(tr("План сборки","Build plan"))
-local names={item_greater_crit="Daedalus",item_ultimate_scepter="Aghanim's Scepter",item_lesser_crit="Crystalys",item_assault="Assault Cuirass"}
+local names={shredder="Timbersaw",windrunner="Windranger",keeper_of_the_light="Keeper of the Light",
+	item_greater_crit="Daedalus",item_ultimate_scepter="Aghanim's Scepter",item_lesser_crit="Crystalys",item_assault="Assault Cuirass"}
 local function title(id)
 	return names[id] or (id:gsub("^item_",""):gsub("^dc_",""):gsub("_"," "):gsub("%f[%a]%a",string.upper))
 end
-local keys,choices,ids={},{},{}
+local keys,choices,ids,index={},{},{},{}
 for id,d in pairs(items) do
 	if d.c and d.c>0 and not id:find("^item_recipe_") and not id:find("^item_dark_carnival_") then keys[#keys+1]=id end
 end
@@ -18,7 +19,8 @@ for _,id in ipairs(keys) do
 	local text=title(id)
 	if ids[text] then text=text.." (DC)" end
 	ids[text]=id
-	choices[#choices+1]={text,"panorama/images/items/"..id:sub(6).."_png.vtex_c",false}
+	index[id]=#choices+1
+	choices[index[id]]={text,scope.item_icon_path(id),false}
 end
 local function toggle(id,label,value)
 	local a=group:Find(id) or group:Switch(id,value)
@@ -71,30 +73,140 @@ local function show(i,s,hint)
 	rows[i]:Visible(s~=nil)
 	if s then rows[i]:ForceLocalization(s);rows[i]:ToolTip(hint or s) end
 end
-local rules={}
+local rules,saved={},{}
 local current
+local values={tr("Авто","Auto")}
+for _,choice in ipairs(choices) do values[#values+1]=choice[1] end
+
+-- Persist item IDs rather than combo indices or translated labels. A dash
+-- keeps an Auto slot in place when another goal follows it.
+local function selected(w)
+	local list={}
+	for _,text in ipairs(w:ListEnabled() or {}) do list[#list+1]=ids[text] end
+	return table.concat(list,",")
+end
+local function snapshot(a)
+	local goals={}
+	for i,w in ipairs(a.order) do goals[i]=keys[w:Get()] or "-" end
+	return table.concat({"v1",table.concat(goals,","),selected(a.want),selected(a.ban)},"|")
+end
+local empty="v1|-,-,-,-,-,-||"
+local function profile(h)
+	if saved[h]==nil then
+		local raw=cfg.ReadString("dc_build_items",h,"") or ""
+		saved[h]=raw:match("^v1|[^|]+|[^|]*|[^|]*$") or ""
+	end
+	return saved[h]
+end
+local function save(a)
+	local raw=snapshot(a)
+	if raw==profile(a.hero) or (raw==empty and saved[a.hero]=="") then return end
+	saved[a.hero]=raw
+	cfg.WriteString("dc_build_items",a.hero,raw)
+end
+local function changed(a)
+	if a.restoring or a~=current then return end
+	a.cache={}
+	save(a)
+	if B.release_shop then B.release_shop() end
+end
+local function set_list(w,list)
+	local wanted={}
+	for id in list:gmatch("[^,]+") do
+		if index[id] then wanted[choices[index[id]][1]]=true end
+	end
+	for _,text in ipairs(w:ListEnabled() or {}) do
+		if not wanted[text] then w:Set(text,false) end
+		wanted[text]=nil
+	end
+	for text in pairs(wanted) do w:Set(text,true) end
+end
+local function restore(a,raw)
+	local goals,want,ban=raw:match("^v1|([^|]+)|([^|]*)|([^|]*)$")
+	if not goals then return end
+	a.restoring=true
+	local next_goal=goals:gmatch("[^,]+")
+	for _,w in ipairs(a.order) do
+		local value=index[next_goal()] or 0
+		if w:Get()~=value then w:Set(value) end
+	end
+	set_list(a.want,want)
+	set_list(a.ban,ban)
+	a.cache={}
+	a.restoring=nil
+end
+local function create_rules(h)
+	local a={hero=h,order={},cache={}}
+	local function edit() changed(a) end
+	local function selector(id,ru,en)
+		local k=id.." "..h
+		local existing=group:Find(k)
+		local w=existing or group:MultiSelect(k,choices,false)
+		if existing then
+			-- A script reload may reuse a widget with the old icon paths.
+			local prior=selected(w)
+			w:Update(choices,false,false)
+			set_list(w,prior)
+		end
+		w:ForceLocalization(tr(ru,en).." · "..title(h))
+		w:ToolTip(tr("Запрет сильнее приоритета. Бот сохраняет запас жизней и проверяет совместимость предметов.","Exclusions override priorities. Life reserves and item restrictions still apply."))
+		w:SetCallback(edit)
+		return w
+	end
+	a.want=selector("Build targets","Обязательные","Required")
+	a.ban=selector("Build exclusions","Не покупать","Never buy")
+	for i=1,6 do
+		local key="Build order "..h.." "..i
+		local w=group:Find(key) or group:Combo(key,values,0)
+		w:ForceLocalization(tr("Цель ","Goal ")..i.." · "..title(h))
+		w:SetCallback(edit)
+		a.order[i]=w
+	end
+	-- Import the original Umbrella widgets once, before the first edit.
+	if profile(h)=="" then save(a) else restore(a,profile(h)) end
+	return a
+end
+
+local prompt=tr("Выберите героя","Choose a hero")
+local source=group:Find("Copy build from") or group:Combo("Copy build from",{prompt},0)
+local copy=group:Find("Copy hero build") or group:Button("Copy hero build",function() end)
+ui.copy_source,ui.copy_build=source,copy
+source:ForceLocalization(tr("Скопировать от","Copy from"))
+copy:ForceLocalization(tr("Скопировать набор","Copy build"))
+copy:ToolTip(tr("Заменяет шесть целей, обязательные предметы и запреты текущего героя. Дальше наборы редактируются отдельно.",
+	"Replaces all six goals, required items and exclusions for your current hero. Future edits stay separate."))
+local sources={}
 local function hide(a)
 	if a then
 		a.want:Visible(false);a.ban:Visible(false)
-		for _,w in ipairs(a.order or {}) do w:Visible(false) end
+		for _,w in ipairs(a.order) do w:Visible(false) end
 	end
+	source:Visible(false);copy:Visible(false)
 end
-local function customize(a)
-	local enabled=B.build_mode()=="custom" and ui.meta:Get() and ui.adaptive:Get()
-	if enabled and not a.order then
-		local values={tr("Авто","Auto")}
-		for _,choice in ipairs(choices) do values[#values+1]=choice[1] end
-		a.order={}
-		for i=1,6 do
-			local key="Build order "..a.hero.." "..i
-			local w=group:Find(key) or group:Combo(key,values,0)
-			w:ForceLocalization(tr("Цель ","Goal ")..i.." · "..title(a.hero))
-			w:SetCallback(function() if B.release_shop then B.release_shop() end end)
-			a.order[i]=w
-		end
+hide()
+local function copy_choices(h)
+	sources={}
+	for hero in pairs(B.offline_core) do
+		local raw=profile(hero)
+		if hero~=h and raw~="" and raw~=empty then sources[#sources+1]=hero end
 	end
-	for _,w in ipairs(a.order or {}) do w:Visible(enabled) end
+	table.sort(sources,function(a,b) return title(a)<title(b) end)
+	local labels={prompt}
+	for _,hero in ipairs(sources) do labels[#labels+1]=title(hero) end
+	source:Update(labels,0)
+	source:Set(0)
+	source:Visible(#sources>0)
+	copy:Visible(false)
 end
+source:SetCallback(function() copy:Visible(current~=nil and sources[source:Get()]~=nil) end)
+copy:SetCallback(function()
+	local h=sources[source:Get()]
+	if not current or not h or h==current.hero or scope.hero_key():gsub("_dc$","")~=current.hero then return end
+	restore(current,profile(h))
+	changed(current)
+	source:Set(0)
+	copy:Visible(false)
+end)
 function B.custom_order(h)
 	local result,seen={},{}
 	local function add(id)
@@ -112,26 +224,19 @@ local function refresh()
 	local h=scope.hero_key()
 	if not B.offline_core[h] then h=h:gsub("_dc$","") end
 	if current and current.hero==h then return current end
+	if not current and not B.offline_core[h] then return end
 	hide(current)
 	current=nil
 	if not B.offline_core[h] then
 		if last[1] then for i=1,#rows do show(i,nil) end end
 		return
 	end
-	if not rules[h] then
-		local function selector(id,ru,en)
-			local k=id.." "..h
-			local a=group:Find(k) or group:MultiSelect(k,choices,false)
-			a:ForceLocalization(tr(ru,en).." · "..title(h))
-			a:ToolTip(tr("Запрет сильнее приоритета. Бот сохраняет запас жизней и проверяет совместимость предметов.","Exclusions override priorities. Life reserves and item restrictions still apply."))
-			a:SetCallback(function() if current then current.cache={} end;if B.release_shop then B.release_shop() end end)
-			return a
-		end
-		rules[h]={hero=h,cache={},want=selector("Build targets","Обязательные","Required"),ban=selector("Build exclusions","Не покупать","Never buy")}
-	end
+	if not rules[h] then rules[h]=create_rules(h) end
 	current=rules[h]
-	customize(current)
+	local enabled=B.build_mode()=="custom" and ui.meta:Get() and ui.adaptive:Get()
+	for _,w in ipairs(current.order) do w:Visible(enabled) end
 	current.want:Visible(true);current.ban:Visible(true)
+	copy_choices(h)
 	return current
 end
 local function checked(id,field)
@@ -140,9 +245,8 @@ local function checked(id,field)
 	local cache=a.cache
 	local key=field..id
 	if cache[key]==nil then
-		local text=title(id)
-		if ids[text]~=id then text=text.." (DC)" end
-		cache[key]=a[field]:Get(text)==true
+		local choice=choices[index[id]]
+		cache[key]=choice~=nil and a[field]:Get(choice[1])==true
 	end
 	return cache[key]
 end

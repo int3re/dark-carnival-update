@@ -275,21 +275,7 @@ fight.COMBO_ITEMS = {
 -- the order items are tried in during a fight: get there, lock them down, then everything else
 local ROLE_RANK = {heal = 0, blink = 1, toggle = 2, buff = 3, self = 3, disable = 4, pull = 4, ground = 5, aoe = 5, nuke = 6, midas = 7, refresh = 9}
 
--- items whose picture isn't named after the item
-local ITEM_TEXTURE = {
-	item_dc_boots_of_bearing = "boots_of_bearing", item_dc_tranquil_boots = "tranquil_boots", item_dc_force_boots = "force_boots",
-	item_dc_minotaur_horn = "minotaur_horn", item_dc_havoc_hammer = "havoc_hammer", item_necronomicon_4 = "demonicon",
-	item_dc_trickster_cloak = "trickster_cloak", item_dc_ogre_seal_totem = "ogre_seal_totem", item_dc_ofrenda = "ofrenda",
-	item_dc_devils_will = "dark_carnival_game_mode/devils_will",
-	item_dark_carnival_health_potion = "dark_carnival_game_mode/dark_carnival_health_potion",
-	item_dark_carnival_mana_potion = "dark_carnival_game_mode/dark_carnival_mana_potion",
-}
-
----@param name string
----@return string
-function fight.item_icon_path(name)
-	return "panorama/images/items/" .. (ITEM_TEXTURE[name] or name:sub(6)) .. "_png.vtex_c"
-end
+fight.item_icon_path = scope.use("assets.dc_build_data").item_icon_path
 
 ---@param name string
 ---@return string

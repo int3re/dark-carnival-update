@@ -1394,6 +1394,49 @@ local RARITY = {
 	["Проклятая"] = -3, ["Проклятый"] = -3, ["Проклятое"] = -3,
 }
 local TIER_POINTS = {S = 5, A = 4, B = 3, C = 2, D = 1}
+-- AbilityTextureName overrides missing from the generated catalog. The boots
+-- have no separate texture, so use the alternate icon of their Arcane Boots.
+local ITEM_TEXTURE = {
+	item_dc_bandits_arbalest = "dark_carnival_game_mode/dc_bandits_arbalest",
+	item_dc_bronze_legion_gauntlets = "dark_carnival_game_mode/dc_bronze_legion_gauntlets",
+	item_dc_crusaders_sabatons = "dark_carnival_game_mode/dc_crusaders_sabatons",
+	item_dc_demolitionists_boots = "arcane_boots2",
+	item_dc_ironwood_tree = "dark_carnival_game_mode/dc_ironwood_tree",
+	item_dc_khanda = "angels_demise",
+	item_dc_mistwoods_striders = "dark_carnival_game_mode/dc_mistwoods_striders",
+	item_dc_pyrebrand = "dark_carnival_game_mode/dc_pyrebrand",
+	item_dc_telescope = "spy_gadget",
+	item_dc_tomokan_ballista = "dark_carnival_game_mode/dc_tomokan_ballista",
+	item_dc_trickster_cloak = "dark_carnival_game_mode/dc_trickster_cloak",
+	item_necronomicon_4 = "demonicon",
+}
+-- Tomes use DarkCarnivalTomeLinkedAbility. Represent the three iconless
+-- Techies devices with their corresponding mine, trap and jump.
+local ABILITY_TEXTURE = {
+	item_dc_acorn_shot_tome = "hoodwink_acorn_shot",
+	item_dc_bushwhack_tome = "hoodwink_bushwhack",
+	item_dc_cluster_bomb = "techies_remote_mines",
+	item_dc_explosive_spring = "techies_suicide",
+	item_dc_moment_of_courage_tome = "legion_commander_moment_of_courage",
+	item_dc_overwhelming_odds_tome = "legion_commander_overwhelming_odds",
+	item_dc_press_the_attack_tome = "legion_commander_press_the_attack",
+	item_dc_proximity_mine_tome = "techies_land_mines",
+	item_dc_reactive_tazer_tome = "techies_reactive_tazer",
+	item_dc_revenants_tome = "muerta_the_calling",
+	item_dc_scurry_tome = "hoodwink_scurry",
+	item_dc_sharpshooter_tome = "hoodwink_sharpshooter",
+	item_dc_sticky_bomb_tome = "techies_sticky_bomb",
+	item_dc_tesla_coil = "techies_stasis_trap",
+}
+
+local function item_icon_path(id)
+	local spell = ABILITY_TEXTURE[id]
+	if spell then return "panorama/images/spellicons/" .. spell .. "_png.vtex_c" end
+	local item = ITEM_DATA[id]
+	local tex = ITEM_TEXTURE[id] or (item and item.tex) or id:sub(6):gsub("^dc_", "")
+	return "panorama/images/items/" .. tex .. "_png.vtex_c"
+end
+
 local SHOPKEEPER = "npc_dota_dark_carnival_funhouse_event_npc_funhouse_shopkeeper"
 
 return {
@@ -1402,6 +1445,7 @@ return {
 	ITEM_BY_TITLE = ITEM_BY_TITLE,
 	GOLD_PER = GOLD_PER,
 	ITEM_DATA = ITEM_DATA,
+	item_icon_path = item_icon_path,
 	SHARD_OF = SHARD_OF,
 	RARITY = RARITY,
 	TIER_POINTS = TIER_POINTS,

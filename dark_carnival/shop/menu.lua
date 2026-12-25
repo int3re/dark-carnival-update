@@ -818,6 +818,7 @@ scope.hero_key = hero_key
 scope.plan = plan
 scope.strip_dc = strip_dc
 scope.ITEM_DATA = ITEM_DATA
+scope.item_icon_path = BDATA.item_icon_path
 scope.GOLD_PER = GOLD_PER
 scope.STATS = STATS
 scope.ui = ui

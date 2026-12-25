@@ -244,8 +244,13 @@ function WidgetMT:ListEnabled()
     for _, it in ipairs(self.items or {}) do if self.enabled[it[1]] then out[#out + 1] = it[1] end end
     return out
 end
-function WidgetMT:Update(items, _)
+function WidgetMT:Update(items, default)
     assert(type(items) == "table", "Update: items")
+    if self.kind=="combo" then
+        for _,label in ipairs(items) do assert(type(label)=="string") end
+        self.items,self.value=items,default or 0
+        return
+    end
     self.items, self.enabled = items, {}
     for _, it in ipairs(items) do self.enabled[it[1]] = it[3] == true end
 end
@@ -27324,6 +27329,125 @@ local function run_profile(fn)
     end
 end
 assert(not profile or profile == "game" or profile == "features", "DC_TEST must be game or features")
+-- Run separately so these fresh sessions do not share menu widgets with the planner tests.
+if not profile or profile == "features" then
+    local function buildProfiles423()
+        language_ru=false
+        widgets,orders,commands,config,requests={},{},{},{},{}
+        world.in_game,world.level,world.hud,world.t=true,"camp",nil,100
+        world.state=Enum.GameState.DOTA_GAMERULES_STATE_GAME_IN_PROGRESS
+        build_match()
+        local hero=world.hero
+        local B,ui
+        local function start()
+            widgets={}
+            local _,api=inspected_session()
+            B,ui=api.storefront.B,api.storefront.ui
+            ui.build_mode:Set(5)
+        end
+        local function switch(h)
+            hero.name="npc_dota_hero_"..h
+            return B.build_rules()
+        end
+        start()
+        local a=switch("ursa_dc")
+        assert(a.hero=="ursa" and not ui.copy_source:Visible())
+        local labels,icons={},{}
+        for i,row in ipairs(a.want.items) do
+            assert(not labels[row[1]] and row[1]==a.ban.items[i][1] and row[2]==a.ban.items[i][2])
+            assert(row[2]:match("^panorama/images/.+_png%.vtex_c$") and not row[2]:match("/items/dc_"))
+            labels[row[1]],icons[row[1]]=i,row[2]
+        end
+        assert(#a.want.items>=295 and icons["Spell Prism"]:find("dark_carnival_game_mode/dc_spell_prism",1,true))
+        assert(icons["Necronomicon 4"]:find("demonicon",1,true))
+        assert(icons["Press The Attack Tome"]:find("spellicons/legion_commander_press_the_attack",1,true))
+        local order={"Echo Sabre","Daedalus","Spell Prism","Satanic","Trident","Assault Cuirass"}
+        for i,name in ipairs(order) do a.order[i]:Set(assert(labels[name],name)) end
+        a.want:Set("Radiance",true)
+        a.want:Set("Satanic",true)
+        a.ban:Set("Satanic",true)
+        a.ban:Set("Blink",true)
+        assert(B.excluded("item_satanic") and B.custom_order("ursa")[1]=="item_echo_sabre")
+        local function verify(p)
+            for i,name in ipairs(order) do assert(p.order[i]:Get()==labels[name],name) end
+            assert(p.want:Get("Radiance") and p.want:Get("Satanic") and p.ban:Get("Satanic") and p.ban:Get("Blink"))
+            assert(B.excluded("item_satanic") and not p.want:Get("Butterfly") and not p.ban:Get("Echo Sabre"))
+        end
+        local b=switch("axe")
+        assert(not b.want:Get("Radiance") and not B.excluded("item_satanic") and b.order[1]:Get()==0)
+        b.want:Set("Butterfly",true)
+        b.ban:Set("Echo Sabre",true)
+        assert(B.excluded("item_echo_sabre"))
+        assert(ui.copy_source:Visible() and ui.copy_source.items[2]=="Ursa" and not ui.copy_build:Visible())
+        ui.copy_source:Set(1)
+        assert(ui.copy_build:Visible())
+        ui.copy_build:Set(true)
+        assert(not ui.copy_build:Visible() and not B.excluded("item_echo_sabre"))
+        verify(b)
+        b.order[2]:Set(0)
+        b.want:Set("Radiance",false)
+        b.ban:Set("Satanic",false)
+        verify(switch("ursa"))
+        start()
+        verify(switch("ursa"))
+        b=switch("axe")
+        assert(b.order[2]:Get()==0 and b.order[6]:Get()==labels["Assault Cuirass"])
+        assert(not b.want:Get("Radiance") and b.want:Get("Satanic") and not B.excluded("item_satanic"))
+        ui.build_mode:Set(1)
+        b=B.build_rules()
+        assert(not b.order[1]:Visible())
+        b.want:Set("Daedalus",true)
+        start()
+        b=switch("axe")
+        assert(b.order[1]:Get()==labels["Echo Sabre"] and b.want:Get("Daedalus"))
+        for _,w in ipairs(b.order) do w:Set(0) end
+        b.want:Set("Daedalus",false)
+        b.want:Set("Satanic",false)
+        b.ban:Set("Blink",false)
+        start()
+        verify(switch("ursa"))
+        assert(not ui.copy_source:Visible(),"empty profile offered for copy")
+        assert(#switch("axe").want:ListEnabled()==0)
+        assert(not switch("unknown") and not ui.copy_source:Visible() and not ui.copy_build:Visible())
+        -- Simulate legacy widgets from 4.2.2, with no new config entry.
+        config["dc_build_items/ursa"]=nil
+        local _,legacy=inspected_session()
+        B,ui=legacy.storefront.B,legacy.storefront.ui
+        verify(switch("ursa"))
+        assert(config["dc_build_items/ursa"]:find("item_echo_sabre",1,true))
+        start()
+        verify(switch("ursa"))
+        local heroes={}
+        for h in pairs(B.offline_core) do heroes[#heroes+1]=h end
+        table.sort(heroes)
+        assert(#heroes==31)
+        for i,h in ipairs(heroes) do
+            local r=switch(h)
+            r.order[6]:Set(i)
+            r.want:Set(r.want.items[i][1],true)
+            r.ban:Set(r.ban.items[i+31][1],true)
+        end
+        start()
+        for i,h in ipairs(heroes) do
+            local r=switch(h.."_dc")
+            assert(r.hero==h and r.order[6]:Get()==i and #ui.copy_source.items==31,h)
+            assert(r.want:Get(r.want.items[i][1]) and r.ban:Get(r.ban.items[i+31][1]),h)
+            assert(r==B.build_rules(),h)
+        end
+        local target=switch("axe")
+        local from
+        for i,name in ipairs(ui.copy_source.items) do
+            if name=="Timbersaw" then from=i-1 end
+            assert(name~="Axe")
+        end
+        ui.copy_source:Set(assert(from))
+        ui.copy_build:Set(true)
+        assert(heroes[target.order[6]:Get()]=="shredder")
+        io.stdout:write("4.2.3: catalog, six goals, 31 profiles, migration, copy and reload OK\n")
+    end
+    buildProfiles423()
+end
+
 if not profile or profile == "game" then run_profile(run) end
 if not profile or profile == "features" then
     allyChecks403(); shopChecks403(); dodgeChecks403(); itemChecks403()
