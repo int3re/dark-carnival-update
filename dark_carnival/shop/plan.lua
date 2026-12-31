@@ -946,6 +946,9 @@ local function prepare_shop(job)
 		local offer=job.cards[i]
 		if offer then
 			offer.slot = i
+			-- Missing titles are filtered out below. Never interpret a partial
+			-- scan as confirmation that a reroll brought different stock.
+			if need_plan and (not offer.item or #offer.parts==0) then job.unread=true end
 			-- Preview outstanding toggles. A discarded scan cannot change
 			-- the stored owner or acknowledge an in-flight command.
 			B.sync_pin(offer, os.clock(),true)
@@ -1023,7 +1026,7 @@ local function publish_shop(job)
 	shop.prof,shop.view,shop.state=job.prof,job.view,job.state
 	shop.counts={}
 	for name,n in pairs(job.state.counts) do shop.counts[name]=n end
-	shop.offers,shop.specials=job.offers,job.specials
+	shop.offers,shop.specials,shop.unread=job.offers,job.specials,job.unread
 	if job.plan then
 		shop.money,shop.strategy,shop.save_target=job.money,job.ctx,job.save_target
 		B.route=job.ctx.route

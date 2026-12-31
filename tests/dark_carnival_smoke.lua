@@ -4524,6 +4524,9 @@ local function shopChecks3898()
         assert(not B.search_before_purchase({kind="scroll",cost=500,top_scroll=true},4112))
         s.ui.roll_priority:Set(1)
         assert(not B.search_before_purchase({item="item_greater_crit",cost=4050},4112))
+        s.buyer.deferred_buy=true
+        assert(not B.search_before_purchase(other,4112),"cannot keep skipping acceptable purchases")
+        s.buyer.deferred_buy=false
         c.spike=true
         assert(not B.search_before_purchase(other,4112),"critical damage should not wait")
         c.spike=false
@@ -5139,14 +5142,17 @@ local function shopChecks3898()
         local shop=s.shop
         local clicks=0
         local balance=4517
+        local stock="item_dc_giants_ring"
+        local target
         s.gold=function() return balance end
         s.read_shop=function()
             shop.specials={scrolls={},offers={}}
             B.read_reroll(shop.specials)
             shop.money,shop.picked,shop.save_target=balance,{},nil
-            shop.offers={{item="item_dc_giants_ring",cost=6750,aug_fit="curse"},
+            shop.offers={{item=stock,cost=6750,aug_fit="curse"},
                 {item="item_falcon_blade",cost=1125},{item="item_dragon_lance",cost=2050},
                 {item="item_moon_shard",cost=4500,mult=1.02}}
+            if target then shop.offers[2]=target end
             shop.state={counts={item_bfury=1,item_power_treads=1},equipped={},free=4,cap_items=2,empty_sockets=0}
             return true
         end
@@ -5164,10 +5170,14 @@ local function shopChecks3898()
         assert(buyer.reroll_wait and clicks==1,"no duplicate click while waiting")
         token.text="БЕСПЛАТНО (1)"
         tick()
+        assert(buyer.reroll_wait and clicks==1,"free counter arrived before the new cards")
+        stock="item_butterfly"
+        tick()
         assert(buyer.free_rerolls==1 and not buyer.reroll_wait)
         tick()
         assert(clicks==2 and buyer.reroll_wait)
         token.visible,price.visible=false,true
+        stock="item_dc_giants_ring"
         tick()
         tick()
         assert(buyer.done and clicks==2 and buyer.free_rerolls==2 and (buyer.reroll_spent or 0)==0)
@@ -5194,9 +5204,12 @@ local function shopChecks3898()
         if not buyer.reroll_wait then tick() end
         assert(buyer.reroll_wait and clicks==3 and buyer.reroll_wait.cost==190,"10108 gold in final shop")
         balance=9918
+        price.text="229"
+        tick()
+        assert(buyer.reroll_wait and clicks==3,"debit and price alone confirmed a paid roll")
+        stock="item_butterfly"
         tick()
         assert(not buyer.reroll_wait and buyer.reroll_spent==190 and buyer.rerolls==1)
-        price.text="229"
         assert(not B.trigger_reroll(1,190) and clicks==3,"paid price changed before click")
         buyer.reroll_spent=2300
         assert(not B.roll_enabled(190,balance))
@@ -5210,6 +5223,82 @@ local function shopChecks3898()
         tick()
         tick()
         assert(buyer.done and clicks==3,"free-only profile spent gold in final shop")
+        -- A rich shop used to roll again even if a full target was available
+        -- but absent from the optimizer's shortlist.
+        local old_send,old_protect=s.net.send,ui.protect:Get()
+        local sent={}
+        s.net.send=function(name,payload) sent[#sent+1]={name,payload} end
+        ui.protect:Set(false)
+        sh.round_num=7
+        ui.roll_round:Set(1)
+        ui.roll_payment:Set(2)
+        B.reroll_visit(7,hero,world.t)
+        buyer.done,buyer.visit,buyer.bought_at,buyer.skip=false,903,{},{}
+        buyer.stock_check=buyer.visit
+        B.preferred_buy_way=1
+        balance=12500
+        local view={data={games=1136,build_path={}},path={},items={}}
+        local prof=s.hero_profile(view)
+        prof.bias=B.build_bias("ursa",{held={bear_scouts_sash=true}})
+        local st=s.inventory_state(prof,view,false)
+        st.money=balance
+        local c=B.shop_context(prof,view)
+        B.prepare_route(c,st)
+        shop.strategy,shop.counts,shop.view=c,st.counts,view
+        target={item="item_greater_crit",slot=1,price=5100,augments={},parts={
+            {item="item_lesser_crit",index=0,price=2000},
+            {item="item_demon_edge",index=1,price=2200},
+            {item="item_recipe_greater_crit",index=2,price=900,recipe=true}}}
+        B.card_option(target,prof,view,st)
+        target.gain,target.replaced=B.shop_gain(target,st,c)
+        assert(B.plan_rank(c,target)>0 and not target.defer)
+        tick()
+        assert(clicks==3 and #sent==1 and sent[1][1]=="dark_carnival_buy_item"
+            and buyer.active and buyer.active.item==target.item,"buy the available build card before another roll")
+        local saved_card=target
+        balance=balance-229
+        tick()
+        assert(buyer.reroll_blocked and not buyer.active and not buyer.gold and clicks==3,
+            "a reroll debit cannot confirm an expensive component")
+        sh.round_num=8
+        B.reroll_visit(8,hero,world.t)
+        buyer.key,buyer.bought_at,buyer.skip=nil,{},{}
+        target=nil
+        shop.unread=true
+        s.read_shop()
+        assert(not B.can_reroll(balance),"never pay on an incomplete shop read")
+        shop.unread=nil
+        assert(B.can_reroll(balance))
+        buyer.done=false
+        tick()
+        assert(buyer.reroll_wait and clicks==4)
+        balance=balance-229
+        world.clock=world.clock+4
+        tick()
+        assert(not buyer.reroll_wait and buyer.reroll_blocked and clicks==4,"stale paid stock must stop rolling")
+        B.reroll_visit(0,hero,world.t+0.2)
+        B.reroll_visit(8,hero,world.t+0.3)
+        assert(buyer.reroll_blocked and not B.roll_enabled(229,balance),"reopen reset an unconfirmed roll")
+        sh.round_num=9
+        B.reroll_visit(9,hero,world.t+2)
+        assert(not buyer.reroll_blocked and B.roll_enabled(229,balance))
+        for i=1,2 do
+            tick()
+            assert(buyer.reroll_wait and clicks==4+i)
+            balance,stock=balance-229,i==1 and "item_dc_giants_ring" or "item_butterfly"
+            tick()
+            assert(not buyer.reroll_wait and buyer.paid_chain==i)
+        end
+        assert(not B.roll_enabled(229,balance) and B.roll_enabled(0,balance),"paid streak protection")
+        target=saved_card
+        tick()
+        assert(clicks==6 and #sent==2 and buyer.active,"after two paid rolls buy the newly revealed item")
+        balance=balance-buyer.expect_cost
+        tick()
+        assert(buyer.paid_chain==0 and buyer.reroll_spent==458,"purchase must not refill the visit budget")
+        s.net.send=old_send
+        ui.protect:Set(old_protect)
+        io.stdout:write("Shop: stock receipts, build checkout before rolls and stale-shop stop OK\n")
         Engine.RunScript,world.hud=run,hud
         io.stdout:write("4.0.13: R7 auto-buy confirmed two free rerolls and stopped at 190 gold OK\n")
     end
@@ -15855,6 +15944,7 @@ local function regressions3862()
         local buyer=s.buyer
         B.reroll_visit(11,hero,1915)
         buyer.rerolls,buyer.reroll_spent,buyer.visit_money=2,826,7289
+        B.reroll_visit(0,hero,1921)
         B.reroll_visit(11,hero,1922)
         assert(buyer.rerolls==2 and buyer.reroll_spent==826 and buyer.visit_money==7289)
         B.reroll_visit(12,hero,2070)

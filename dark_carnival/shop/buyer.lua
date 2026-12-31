@@ -37,10 +37,18 @@ local function row_affix(part, way)
 	return id, lvl
 end
 
-B.BUY_ROW_JS = [[
+-- A stale Panorama context may resolve to the shop root or a reroll
+-- child. Never search either for a fallback purchase button.
+local buy_context = [[
 try {
   var root = $.GetContextPanel();
-  if (root && root.IsValid && root.IsValid()) {
+  for (var owner = root; owner; owner = owner.GetParent ? owner.GetParent() : null) {
+    if (owner.id === 'RerollItem') { root = null; break; }
+  }
+  if (root && root.IsValid && root.IsValid()
+      && !(root.FindChildTraverse && root.FindChildTraverse('RerollItem'))) {
+]]
+B.BUY_ROW_JS = buy_context .. [[
     var target = null;
     var walk = function(p, depth) {
       if (!p || depth > 5 || target) return;
@@ -1409,7 +1417,7 @@ try {
     var found = root.FindChildTraverse('RerollItem');
     if (found) root = found;
   }
-  if (root && root.IsValid && root.IsValid()) {
+  if (root && root.id === 'RerollItem' && root.IsValid && root.IsValid()) {
     var target = null;
     var walk = function(p, depth) {
       if (!p || depth > 5 || target) return;
@@ -1438,7 +1446,7 @@ try {
     var found = root.FindChildTraverse('RerollItem');
     if (found) root = found;
   }
-  if (root && root.IsValid && root.IsValid()) {
+  if (root && root.id === 'RerollItem' && root.IsValid && root.IsValid()) {
     $.DispatchEvent('Activated', root, 'mouse');
     var n = root.GetChildCount ? root.GetChildCount() : 0;
     for (var i = 0; i < n; i++) {
@@ -1455,17 +1463,24 @@ try {
 } catch (e) {}
 ]]
 
-function B.shop_signature()
+function B.shop_signature(stock_only)
 	local parts = {}
+	local open=false
 	for _, o in ipairs(shop.offers or {}) do
 		parts[#parts + 1] = tostring(o.item or "?") .. ":" .. tostring(o.cost or o.price or 0)
+		if not o.pinned then open=true end
 	end
+	-- A side offer may animate in while the equipment cards are still stale.
+	-- Only use side offers for confirmation if every equipment card was pinned.
+	if stock_only and open then return table.concat(parts, "|") end
 	for _, e in ipairs((shop.specials and shop.specials.scrolls) or {}) do
 		parts[#parts + 1] = "s:" .. tostring(e.aug and e.aug.ability or "?") .. ":" .. tostring(e.price or 0)
 	end
 	for _, e in ipairs((shop.specials and shop.specials.offers) or {}) do
 		parts[#parts + 1] = "o:" .. tostring(e.item or "?") .. ":" .. tostring(e.price or 0)
 	end
+	-- Gold, the button price and the free counter can update before the cards.
+	if stock_only then return table.concat(parts, "|") end
 	parts[#parts + 1] = "r:" .. tostring(shop.specials and shop.specials.reroll or -1)
 	if shop.specials and shop.specials.free_left then
 		parts[#parts+1]="free:"..tostring(shop.specials.free_left)
@@ -1720,10 +1735,7 @@ try {
 	return click(js,hud)
 end
 
-B.BUY_PANEL_JS = [[
-try {
-  var root = $.GetContextPanel();
-  if (root && root.IsValid && root.IsValid()) {
+B.BUY_PANEL_JS = buy_context .. [[
     var target = null;
     var walk = function(p, depth) {
       if (!p || depth > 5 || target) return;
@@ -2775,11 +2787,19 @@ end
 -- Closing the window and returning to the same shop does not refill its budget.
 function B.reroll_visit(round,hero,t)
 	local prev=buyer.reroll_round
-	if not prev or prev.hero~=hero or round<=0 or prev.round~=round or t<prev.t then
+	-- During an NPC dialog refresh the stage or hero may be temporarily
+	-- unavailable. Only a known transition grants another shopping budget.
+	if not prev or (hero and prev.hero and prev.hero~=hero) or t<prev.t
+		or (round>0 and prev.round>0 and prev.round~=round) then
 		buyer.rerolls,buyer.free_rerolls,buyer.reroll_spent,buyer.visit_money=0,0,0,nil
+		buyer.reroll_blocked,buyer.paid_chain,buyer.deferred_buy=false,0,false
 		buyer.cleanse_paid={}
+	elseif buyer.reroll_wait then
+		-- An interrupted click has no receipt. Do not retry on reopening.
+		buyer.reroll_blocked=true
 	end
-	buyer.reroll_round={round=round,hero=hero,t=t}
+	buyer.reroll_wait=nil
+	buyer.reroll_round={round=round>0 and round or (prev and prev.round or 0),hero=hero or (prev and prev.hero),t=t}
 	B.shop_rerolls_done=buyer.rerolls or 0
 end
 
@@ -2820,7 +2840,7 @@ end
 
 -- Shared by planning and by the last live check before activating the button.
 function B.roll_enabled(cost,money)
-	if not ui.auto_reroll:Get() or buyer.reroll_blocked then return false,"выключено или нет подтверждения" end
+	if not ui.auto_reroll:Get() or buyer.reroll_blocked or buyer.reroll_wait then return false,"выключено или нет подтверждения" end
 	if type(cost)~="number" or cost<0 or cost>money then return false,"цена" end
 	if math.max(1,B.current_round())<ui.roll_round:Get() then return false,"ранний этап" end
 	if money<ui.roll_gold:Get() then return false,"порог баланса" end
@@ -2828,6 +2848,7 @@ function B.roll_enabled(cost,money)
 	local mode=ui.roll_payment:Get()
 	local final=B.is_final_shop()
 	if mode~=2 and not (mode==1 and final) then return false,"платные запрещены" end
+	if not final and (buyer.paid_chain or 0)>=2 then return false,"две платные замены без покупки" end
 	if money-cost<ui.roll_reserve:Get() then return false,"резерв на закупку" end
 	local start=buyer.visit_money or money
 	local budget=final and math.min(2400,math.floor(start*0.25)) or math.max(500,start*0.14)
@@ -2840,7 +2861,7 @@ function B.search_before_purchase(p,money)
 	local a=c and c.prof and c.prof.bias
 	local priority=ui.roll_priority:Get()
 	local sp=shop.specials
-	if priority==0 or not (a and a.meta and sp and sp.reroll_ready and B.roll_enabled(sp.reroll,money))
+	if priority==0 or buyer.deferred_buy or not (a and a.meta and sp and sp.reroll_ready and B.roll_enabled(sp.reroll,money))
 		or c.spike or shop.save_target or p.pinned or p.signature_aug or p.top_scroll or TOOL_GOLD[p.item]
 		or not underbuilt(money) then return false end
 	if sp.reroll>0 and (priority<2 or money-sp.reroll<(p.price or p.cost or 0)) then return false end
@@ -2866,7 +2887,7 @@ end
 
 function B.can_reroll(money, life, want_max_life)
 	if not (ui.auto_reroll and ui.auto_reroll:Get()) then return false, nil end
-	if buyer.reroll_blocked then return false, nil end
+	if buyer.reroll_blocked or shop.unread or not (shop.offers and shop.offers[1]) then return false, nil end
 	local final_s = B.is_final_shop()
 	local counts = shop.counts or {}
 	-- NEVER reroll past an affordable, buyable pinned card (prevents rolling around the 6th pinned item!)
@@ -3055,7 +3076,7 @@ end
 
 function B.trigger_reroll(way,cost)
 	local panel = shop.specials and shop.specials.reroll_panel
-	if way~=1 or not panel or not panel:IsValid() then return false end
+	if way~=1 or not panel or not panel:IsValid() or shop.unread or not (shop.offers and shop.offers[1]) then return false end
 	local money=gold()
 	if not B.roll_enabled(cost,money) then return false end
 	if cost==0 then
@@ -4884,7 +4905,7 @@ function B.settle_life(t,money,work)
 	end
 	B._life_probe_gen=(B._life_probe_gen or 0)+1
 	B._life_probe_key,B._life_probe_val=nil,nil
-	buyer.life_job,buyer.gold,buyer.expect_cost,buyer.shop_sig=nil,nil,nil,nil
+	buyer.life_job,buyer.gold,buyer.expect_cost=nil,nil,nil
 	buyer.key,buyer.way,buyer.plan_logged=nil,1,false
 	if work then work.money,work.planned=money,false end
 	shop.batch,shop.next,buyer.next=nil,0,t+0.25
@@ -4927,44 +4948,41 @@ local function auto_buy()
 	if buyer.reroll_wait then
 		local rw = buyer.reroll_wait
 		if not force_read_shop(t) then return end
-		local cur_sig_shop = B.shop_signature()
-		local sig_changed = cur_sig_shop ~= rw.sig
-		if rw.free_left then
-			-- Cards and the price label can update on different frames. Wait for
-			-- the counter before permitting another click, even for identical stock.
-			local sp=shop.specials or {}
-			sig_changed=(sp.free_left and sp.free_left<rw.free_left)
-				or (rw.free_left==1 and (sp.reroll or 0)>0)
+		local sp=shop.specials or {}
+		local changed=not shop.unread and #(shop.offers or {})>=rw.cards and B.shop_signature(true)~=rw.sig
+		local spent=rw.gold-money
+		local free=rw.cost==0
+		local counter_ok=not rw.free_left or (sp.free_left and sp.free_left<rw.free_left)
+			or (rw.free_left==1 and (sp.reroll or 0)>0)
+		local paid=not free and spent>0 and math.abs(spent-rw.cost)<=2
+		local confirmed=changed and ((free and spent==0 and counter_ok) or paid)
+		if not confirmed and t<rw.until_t then
+			buyer.next=t+0.25
+			return
 		end
-		local gold_dropped = money < rw.gold
-		local paid_synced = (rw.cost or 0) <= 0 or gold_dropped
-		if (sig_changed and paid_synced) or gold_dropped then
-			local spent = math.max(0, rw.gold - money)
-			if (rw.cost or 0) == 0 and spent == 0 then
-				buyer.free_rerolls = (buyer.free_rerolls or 0) + 1
+		buyer.reroll_wait=nil
+		if paid then
+			-- Account for the debit even if the shop never rendered the replacement.
+			buyer.rerolls=(buyer.rerolls or 0)+1
+			buyer.reroll_spent=(buyer.reroll_spent or 0)+spent
+			buyer.paid_chain=(buyer.paid_chain or 0)+1
+			B.shop_rerolls_done=buyer.rerolls
+		end
+		if not confirmed then
+			buyer.reroll_blocked=true
+			Log.Write(string.format("[Build] Замена не подтверждена, цена %d, списано %d, новые товары %s. Проверяю покупки без новых замен",
+				rw.cost,spent,tostring(not not changed)))
+		else
+			if free then
+				buyer.free_rerolls=(buyer.free_rerolls or 0)+1
 				Log.Write(string.format("[Build] Бесплатный реролл лавки #%d (осталось %d)", buyer.free_rerolls, math.floor(money)))
 			else
-				buyer.rerolls = (buyer.rerolls or 0) + 1
-				buyer.reroll_spent = (buyer.reroll_spent or 0) + spent
-				B.shop_rerolls_done = buyer.rerolls
 				Log.Write(string.format("[Build] Реролл лавки #%d за %d (осталось %d)", buyer.rerolls, math.floor(spent), math.floor(money)))
 			end
-			buyer.reroll_wait = nil
-			buyer.gold, buyer.expect_cost, buyer.shop_sig = nil, nil, nil
-			buyer.skip = {}
-			buyer.pin_tries = {}
-			buyer.misses = 0
-			buyer.plan_logged = false
-			buyer.next = t + 0.35
-			return
-		elseif t < rw.until_t then
-			buyer.next = t + 0.30
-			return
-		else
-			buyer.reroll_wait = nil
-			buyer.reroll_blocked = true
-			Log.Write("[Build] Реролл лавки не обновил товары — завершаем визит")
+			buyer.skip,buyer.pin_tries,buyer.misses={},{},0
 		end
+		buyer.plan_logged,buyer.zero_gold_tries,buyer.next=false,0,t+0.35
+		return
 	end
 
 	-- Evaluate outcome of previous purchase packet (including 0g free inventory combines where gold doesn't drop!)
@@ -4989,23 +5007,19 @@ local function auto_buy()
 					return
 				end
 			end
-			local rr_c = shop.specials and shop.specials.reroll_cost
+			local rr_c = shop.specials and shop.specials.reroll
 			local exp_c = buyer.expect_cost or (buyer.active and (buyer.active.cost or buyer.active.price))
-			local shop_rerolled = false
-			if not ce and rr_c and rr_c > 0 and math.abs(spent - rr_c) <= 2 then
-				if not exp_c or math.abs(spent - exp_c) >= 20 then
-					shop_rerolled = true
-				elseif buyer.shop_sig then
-					if not force_read_shop(t) then return end
-					if B.shop_signature() ~= buyer.shop_sig then shop_rerolled = true end
-				end
-			end
-			if shop_rerolled then
+			-- A manual reroll during a purchase must not acknowledge the order
+			-- or send the next component to a different card in the same slot.
+			-- A normal purchase can cost exactly as much as the roll itself.
+			if not ce and rr_c and rr_c>0 and math.abs(spent-rr_c)<=2 and exp_c and math.abs(spent-exp_c)>2 then
+				buyer.reroll_blocked,buyer.active,buyer.plan_logged=true,nil,false
+				if buyer.key then buyer.skip[buyer.key]=true end
 				Log.Write(string.format("[Build] Списано %dg (= цена реролла %dg вместо %s) — обновляем витрину лавки",
 					math.floor(spent), math.floor(rr_c), tostring(buyer.last_part_name or buyer.key or "?")))
-				if buyer.last_kind == "scroll" or (buyer.active and buyer.active.kind == "scroll") then buyer.socket = nil end
+				if buyer.last_kind=="scroll" then buyer.socket=nil end
 				buyer.pending_tool,buyer.pending_tool_aff,buyer.pending_cleanse,buyer.before_offer=nil,nil,nil,nil
-				buyer.misses, buyer.way, buyer.gold, buyer.expect_cost, buyer.shop_sig = 0, 1, nil, nil, nil
+				buyer.misses, buyer.way, buyer.gold, buyer.expect_cost = 0, 1, nil, nil
 				shop.next = 0
 				buyer.next = t + 0.45
 				return
@@ -5016,6 +5030,9 @@ local function auto_buy()
 			end
 			if buyer.final and buyer.last_kind == "scroll" and not buyer.active and buyer.key then
 				buyer.skip[buyer.key] = true
+			end
+			if receipt=="inventory" or receipt=="delivered" or (exp_c and math.abs(spent-exp_c)<=2) then
+				buyer.paid_chain,buyer.deferred_buy=0,false
 			end
 			if buyer.last_mode then B.preferred_buy_way = buyer.last_mode end
 			local buy_msg = string.format("[Build] Куплено %s за %d (осталось %d%s)",
@@ -5031,7 +5048,7 @@ local function auto_buy()
 			local sh_bb = use("assets.dc_shared")
 			if sh_bb and sh_bb.push_log then sh_bb.push_log(buy_msg) end
 			buyer.misses, buyer.way = 0, 1
-			buyer.gold, buyer.expect_cost, buyer.shop_sig = nil, nil, nil
+			buyer.gold, buyer.expect_cost = nil, nil
 			if buyer.last_kind=="offer" and buyer.before_offer and exp_c and math.abs(spent-exp_c)<=2 then
 				buyer.direct_parts=buyer.direct_parts or {}
 				for _,row in ipairs(buyer.before_offer) do
@@ -5086,6 +5103,8 @@ local function auto_buy()
 			buyer.pending_tool,buyer.pending_tool_aff,buyer.pending_cleanse,buyer.before_offer=nil,nil,nil,nil
 			local max_way = buyer.active and 4 or (buyer.last_kind == "craft" and 4 or 2)
 			if buyer.way > max_way then
+				-- Failed delivery is not evidence that the shelf is bad.
+				if buyer.active or buyer.last_kind=="craft" then buyer.reroll_blocked=true end
 				local pinfo = buyer.last_part_name and string.format(" (id=%s, free=%d)", tostring(ITEM_IDS[buyer.last_part_name]), B.free_total_slots()) or ""
 				Log.Write("[Build] Не удалось купить " .. tostring(buyer.last_part_name or buyer.key) .. pinfo .. ", пропуск")
 				if buyer.active and buyer.active.partial and buyer.active.last_part_idx ~= nil then
@@ -5211,7 +5230,6 @@ local function auto_buy()
 			buyer.last_mode = mode
 			buyer.gold = money
 			buyer.expect_cost = next_part.price or 0
-			buyer.shop_sig = B.shop_signature()
 		else
 			buyer.skip[buyer.key] = true
 			buyer.active = nil
@@ -5236,6 +5254,11 @@ local function auto_buy()
 	if not force_read_shop(t) then return end
 	money = shop.money or gold()
 	if money>0 and not buyer.visit_money then buyer.visit_money=money end
+	if shop.unread and (buyer.zero_gold_tries or 0)<2 then
+		buyer.zero_gold_tries=(buyer.zero_gold_tries or 0)+1
+		buyer.next=t+0.35
+		return
+	end
 	if work then work.planned,work.money=true,money end
 	log_shop_plan(money)
 
@@ -5369,9 +5392,11 @@ local function auto_buy()
 		end
 	end
 
-	-- Fallback: if plan_shop skipped a card we explicitly pinned or already started crafting (e.g. tight 5/6 slot_tax),
-	-- buy it directly once we have the gold instead of rerolling around our own pinned item!
-	if not pick then
+	-- The optimizer can omit a live card (slot tax or projected purchases).
+	-- Check outstanding build targets before replacing the shelf, including
+	-- unpinned components. Never buy an unrelated card just to spend gold.
+	local can_defer=pick and B.search_before_purchase(pick,money)
+	if not pick or can_defer then
 		local best_pin, best_pm
 		for _, o in ipairs(shop.offers or {}) do
 			local k = pick_key(o)
@@ -5380,21 +5405,27 @@ local function auto_buy()
 				local eff_owned = math.max(owned_all, B.effective_owned_parts(o, shop.counts))
 				local started = owned_real > 0 or (buyer.crafted_items and buyer.crafted_items[o.item] == true)
 				local curse_bad = (o.aug_fit == "curse") and not o.is_core
-				if (o.pinned or started) and not B.route_blocked(shop.strategy,o,shop.counts) and not curse_bad and ((o.mult or 0) >= ((final_s and started) and 0.60 or 0.80) or o.is_ach_relic or o.is_ach_relic_part) then
+				local rank=B.plan_rank(shop.strategy,o)
+				local goal=(rank>0 or B.wanted(o.item)) and not o.replaced and (o.gain or 0)>0
+					and o.plan_reason~="reserve" and o.aug_fit~="curse"
+					and not (shop.save_target and shop.save_target.kind=="craft")
+				local committed=(o.pinned or started) and not curse_bad
+					and ((o.mult or 0) >= ((final_s and started) and 0.60 or 0.80) or o.is_ach_relic or o.is_ach_relic_part)
+				if (goal or committed) and not B.route_blocked(shop.strategy,o,shop.counts) then
 					local need_gold = math.max(o.cost or 0, o.parts_sum or 0)
 					local has_pair = B.owned_pair_upgrade(o.item, shop.counts or {}, shop.view) ~= nil
 					if need_gold > 0 and money >= need_gold and B.spend_allowed(shop.strategy,o,money,need_gold)
 						and B.cap_allows(o.item, eff_owned, shop.state, o.is_core, o.cost, has_pair, o.pinned)
 						and B.all_parts_buyable(o) and B.slots_can_fit(o) then
-						local pm = B.meta_grade(shop.strategy,o)*5 + (started and 2.0 or 0) + (o.is_core and 1.0 or 0) + (o.mult or 0)
+						local pm = rank + B.meta_grade(shop.strategy,o)*5 + (started and 2.0 or 0) + (o.is_core and 1.0 or 0) + (o.mult or 0)
 						if not best_pin or pm > best_pm then best_pin, best_pm = o, pm end
 					end
 				end
 			end
 		end
 		if best_pin then
-			pick = best_pin
-			Log.Write(string.format("[Build] Покупаем закреплённый/начатый %s за %dg (items=%d/%d)",
+			pick,can_defer = best_pin,false
+			Log.Write(string.format("[Build] Покупаем по сборке или закрепу %s за %dg (items=%d/%d)",
 				(pick.item or "?"):gsub("^item_", ""), math.floor(pick.cost or 0),
 				math.floor(B.owned_cap_count(shop.state)), math.floor(B.max_items_cap())))
 		end
@@ -5456,7 +5487,6 @@ local function auto_buy()
 					buyer.last_mode = mode
 					buyer.gold = money
 					buyer.expect_cost = p_part.price or 0
-					buyer.shop_sig = B.shop_signature()
 					return
 				else
 					buyer.skip[pk .. ":p" .. tostring(p_part.index)] = true
@@ -5469,9 +5499,10 @@ local function auto_buy()
 			local busy
 			busy, pick = scope.final_shop.step(t, money, pick_key)
 			if busy then return end
+			can_defer=pick and B.search_before_purchase(pick,money)
 		end
 	end
-	if not pick or B.search_before_purchase(pick,money) then
+	if not pick or can_defer then
 		-- Manage Pin/Lock toggles BEFORE rerolling or exiting so partially crafted / save_target cards survive!
 		if B.manage_pins(money) then
 			if sh_act then sh_act.shop_active_at = t end
@@ -5481,9 +5512,12 @@ local function auto_buy()
 
 		local do_reroll, rcost = B.can_reroll(money, life, want_max_life)
 		if do_reroll then
-			local sig_before = B.shop_signature()
+			local sig_before = B.shop_signature(true)
 			if B.trigger_reroll(1,rcost) then
-				if pick then Log.Write("[Build] Замена до покупки альтернативы "..tostring(pick.item or pick.kind)) end
+				if pick then
+					buyer.deferred_buy=true
+					Log.Write("[Build] Замена до покупки альтернативы "..tostring(pick.item or pick.kind))
+				end
 				if sh_act then
 					sh_act.shop_active_at = t
 					if sh_act.think_log then
@@ -5491,14 +5525,15 @@ local function auto_buy()
 							string.format("Реролл лавки (цена=%dg, золото=%dg)", math.floor(rcost or 0), math.floor(money)), 1.5)
 					end
 				end
-				buyer.gold, buyer.expect_cost, buyer.shop_sig = nil, nil, nil
+				buyer.gold, buyer.expect_cost = nil, nil
 				buyer.reroll_wait = {
 					sig = sig_before,
+					cards = #shop.offers,
 					gold = money,
 					cost = rcost,
 					free_left = shop.specials.free_left,
 					way = 1,
-					until_t = t + 1.15,
+					until_t = t + 2.4,
 				}
 				buyer.next = t + 0.70
 				return
@@ -5569,7 +5604,6 @@ local function auto_buy()
 			buyer.last_mode = mode
 			buyer.gold = money
 			buyer.expect_cost = first_part and first_part.price or pick.cost or pick.price or 0
-			buyer.shop_sig = B.shop_signature()
 		else
 			Log.Write("[Build] Невозможно купить " .. key)
 			buyer.skip[key] = true
@@ -5599,7 +5633,6 @@ local function auto_buy()
 			end
 			buyer.gold = money
 			buyer.expect_cost = pick.cost or pick.price or 0
-			buyer.shop_sig = B.shop_signature()
 		else
 			Log.Write("[Build] Невозможно купить " .. key)
 			buyer.skip[key] = true

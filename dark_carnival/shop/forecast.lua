@@ -280,8 +280,8 @@ ui.roll_priority=rolls:Find("Roll priority") or rolls:Combo("Roll priority",P.is
 	{"После всех покупок","Сначала предметы сборки","Сначала поиск основы"} or
 	{"After all purchases","Build items first","Search for core first"},1)
 ui.roll_priority:ForceLocalization(tr("Когда начинать поиск","When to start rolling"))
-ui.roll_priority:ToolTip(tr("Средний режим откладывает второстепенные покупки, последний ещё и обычные примочки. Жизни, ручные закрепы, очиститель и доступные улучшения сохраняют приоритет.",
-	"Build first defers secondary purchases. Core first also defers ordinary scrolls. Keep lives, manual pins, cleansers and affordable upgrades."))
+ui.roll_priority:ToolTip(tr("До одной замены перед второстепенной покупкой, в последнем режиме также перед обычной примочкой. До финала допускаются две платные замены подряд без покупки. Жизни, ручные закрепы, очиститель и доступные улучшения сохраняют приоритет.",
+	"Build first can defer a secondary purchase for one roll. Core first also applies this to ordinary scrolls. Before the final shop, at most two paid rolls in a row without a purchase. Lives, manual pins, cleansers and affordable upgrades keep priority."))
 ui.roll_round=rolls:Find("First roll round") or rolls:Slider("First roll round",1,13,1,"%d")
 ui.roll_round:ForceLocalization(tr("С какого этапа","First round"))
 ui.roll_gold=rolls:Find("Minimum roll balance") or rolls:Slider("Minimum roll balance",0,12000,0,"%d")

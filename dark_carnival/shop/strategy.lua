@@ -863,7 +863,7 @@ function B.release_shop()
 	end
 	shop.peak_ms,shop.peak_phase=nil,nil
 	shop.batch,shop.plan_tick,shop.plan_visit,shop.visit,shop.next=nil,nil,nil,nil,0
-	shop.offers,shop.specials,shop.picked={}, {scrolls={},offers={}},nil
+	shop.offers,shop.specials,shop.picked,shop.unread={}, {scrolls={},offers={}},nil,nil
 	shop.prof,shop.state,shop.counts,shop.view,shop.read_counts,shop.save_target,shop.strategy=nil,nil,nil,nil,nil,nil,nil
 	shop._draw_c,B._gold_panel,B._craft_box_c,B._last_grid_snap=nil,nil,nil,nil
 	B._shop_vis_t,B._shop_vis_v,B._npc_vis_t,B._npc_vis_p=nil,nil,nil,nil
@@ -1012,13 +1012,13 @@ function build.OnUpdate()
 			buyer.bought_at = {}
 			buyer.active, buyer.last_part_name, buyer.plan_logged, buyer.zero_gold_tries = nil, nil, false, 0
 			buyer.craft_expect, buyer.craft_disabled = nil, false
-			buyer.pending_tool,buyer.pending_tool_aff,buyer.last_kind,buyer.expect_cost,buyer.shop_sig=nil,nil,nil,nil,nil
+			buyer.pending_tool,buyer.pending_tool_aff,buyer.last_kind,buyer.expect_cost=nil,nil,nil,nil
 			buyer.missing_balance_since=nil
 			buyer.swaps, buyer.next_swap_t = 0, 0
 			buyer.sale,buyer.sale_blocked=nil,nil
 			buyer.direct_parts,buyer.before_offer,buyer.pending_cleanse=nil,nil,nil
 			B.reroll_visit(B.current_round(),Heroes.GetLocal(),GameRules.GetGameTime())
-			buyer.reroll_wait,buyer.reroll_blocked,buyer.rechecked=nil,false,nil
+			buyer.rechecked=nil
 			buyer.pin_tries, buyer.pin_next, buyer.last_mode, buyer.part_pin = {}, 0, nil, nil
 			buyer.review_seen,buyer.review_order=nil,nil
 			buyer.last_life_filled = 0
@@ -1074,7 +1074,7 @@ end
 function build.OnGameEnd()
 	B.clear_box_warning()
 	B.box_cooldowns=nil
-	buyer.reroll_round=nil
+	buyer.reroll_round,buyer.paid_chain,buyer.deferred_buy=nil,0,false
 	B.reset_forecast()
 	B.clear_box_eul()
 	B.release_shop()
