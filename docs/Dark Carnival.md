@@ -12,7 +12,7 @@ tags:
   - umbrella
   - lua
   - dark-carnival
-updated: 2026-12-31
+updated: 2027-01-01
 version: "4.2.6"
 upstream_version: "3.6.1"
 repository: "https://github.com/int3re/dark-carnival-update"
@@ -20,9 +20,9 @@ repository: "https://github.com/int3re/dark-carnival-update"
 
 # Балаган Безумия · Руководство по Curtain Call
 
-[Репозиторий](https://github.com/int3re/dark-carnival-update) · [Установка](https://github.com/int3re/dark-carnival-update#установка) · [Карта модулей](#карта-модулей) · [Обновление и восстановление](#обновление-и-восстановление) · [Журнал изменений](#журнал-изменений)
+[Репозиторий](https://github.com/int3re/dark-carnival-update) · [Установка и первый запуск](https://github.com/int3re/dark-carnival-update/blob/main/docs/INSTALL.ru.md) · [English setup guide](https://github.com/int3re/dark-carnival-update/blob/main/docs/INSTALL.en.md) · [Карта модулей](#карта-модулей) · [Обновление и восстановление](#обновление-и-восстановление) · [Журнал изменений](#журнал-изменений)
 
-В игре откройте **Miscellaneous → Other → Dark Carnival**. Так в меню Umbrella обозначен скрипт Curtain Call для режима «Балаган Безумия». Навигация, бой, уклонение и закупки используют общее состояние матча. При ручной установке скопируйте в `scripts` загрузчик `dark_carnival.lua` и папку `dark_carnival` со всеми модулями.
+В игре откройте **Miscellaneous → Other → Dark Carnival**. Так в меню Umbrella обозначен скрипт Curtain Call для режима «Балаган Безумия». Навигация, бой, уклонение и закупки используют общее состояние матча. При ручной установке откройте `scripts` в распакованном архиве и скопируйте **оба объекта** в `Umbrella\scripts`. Файл `dark_carnival.lua` должен лежать рядом с папкой `dark_carnival`. Все вложенные файлы оставьте внутри неё.
 
 [Разбор прохождения по таймкодам](audit/video-4.1.13.md) · Боссы, примочки, аттракционы и секретный маршрут
 
@@ -96,7 +96,7 @@ repository: "https://github.com/int3re/dark-carnival-update"
 
 ## Быстрый старт
 
-Откройте **Miscellaneous → Other → Dark Carnival** и на вкладке **Dark Carnival** найдите **Быстрый старт**. Все настройки уже в скрипте. Отдельный конфиг не нужен.
+В главном меню Dota 2 нажмите **Reload ScriptSystem** в Umbrella. Откройте **Miscellaneous → Other → Dark Carnival** и на вкладке **Dark Carnival** найдите **Быстрый старт**. Все настройки уже в скрипте. Отдельный конфиг не нужен.
 
 | Как хотите играть | Что нажать |
 | --- | --- |

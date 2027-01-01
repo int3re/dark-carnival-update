@@ -55,11 +55,24 @@ def package(tag=None):
     changes = re.split(r"^## ", readme.split(heading, 1)[1], maxsplit=1, flags=re.M)[0].strip()
     if not changes:
         raise ValueError("Empty release notes")
-    notes = (f"{changes}\n\n### Установка\n\nСкачайте **{archive.name}** и распакуйте "
-             "в папку Umbrella. При обновлении замените файл scripts/dark_carnival.lua "
-             "и папку scripts/dark_carnival/. В главном меню выполните **Reload ScriptSystem**. "
-             "При включённом автообновлении ручная установка не требуется.\n\n"
-             f"SHA-256 архива **{digest}**\n")
+    guides = "https://github.com/int3re/dark-carnival-update/blob/main/docs"
+    notes = (
+        f"{changes}\n\n### Установка · Installation\n\n"
+        f"[**Русский — установка и первый запуск**]({guides}/INSTALL.ru.md) · "
+        f"[**English setup guide**]({guides}/INSTALL.en.md)\n\n"
+        f"**RU** · Распакуйте `{archive.name}` и откройте `scripts`. "
+        "Скопируйте **папку `dark_carnival` целиком и файл `dark_carnival.lua`** "
+        "в `Umbrella\\scripts`. В главном меню Dota 2 нажмите **Reload ScriptSystem**.\n\n"
+        f"**EN** · Extract `{archive.name}` and open `scripts`. "
+        "Copy **the entire `dark_carnival` folder and the `dark_carnival.lua` file** "
+        "into `Umbrella\\scripts`. At the Dota 2 main menu, click **Reload ScriptSystem**.\n\n"
+        "**Miscellaneous → Other → Dark Carnival**\n\n"
+        "- **RU** · Вкладка **Dark Carnival → Быстрый старт → Автоматическое прохождение**. "
+        "Запустите поиск матча, выберите героя и нажмите **Готов**.\n"
+        "- **EN** · **Dark Carnival** tab → **Quick start → Automatic run**. "
+        "Start matchmaking, pick your hero and click **Ready**.\n\n"
+        f"SHA-256 · `{archive.name}` · `{digest}`\n"
+    )
     (DIST / "release.md").write_bytes(notes.encode())
     print(archive.name, len(names), digest)
 
